@@ -70,9 +70,10 @@ export const WORKBENCHES: readonly Workbench[] = [
       T("deals"), T("opportunities"), T("cpt"), T("ipnotes"), T("scf"),
       // A pre-deal calculator: priced with no case (plan correction 4).
       T("raroccase", "Quick price"),
-      // An indicative automated-decision quote, with no case (BDB H.7).
+      // An indicative automated-decision quote, with no case (H.7).
       T("autodecisionquote", "Quick decision"),
       T("workspace", "Deal file"), T("workflowtracker", "Workflow & SLA"),
+      T("committeemeetings"),
     ],
   },
   // ---- Entity Hub
@@ -114,7 +115,7 @@ export const WORKBENCHES: readonly Workbench[] = [
   // ---- Book & Research
   {
     key: "wb-portfolio", label: "Portfolio Analytics & MIS", rail: "Portfolio", tier: "Book & Research",
-    tabs: [T("dashboard"), T("exposures"), T("mis"), T("ratingtransitions"), T("rarocrollup"), T("tatreports"), T("reportbuilder"), T("exports"), T("portfoliodashboard")],
+    tabs: [T("dashboard"), T("exposures"), T("mis"), T("ratingtransitions"), T("rarocrollup"), T("tatreports"), T("reportbuilder"), T("exports"), T("portfoliodashboard"), T("dashboarddesigner")],
   },
   { key: "wb-knowledge", label: "Knowledge & Precedents", rail: "Knowledge", tier: "Book & Research", tabs: [T("policylibrary"), T("decisionmemory")] },
   // ---- Administration
@@ -127,7 +128,7 @@ export const WORKBENCHES: readonly Workbench[] = [
   },
   { key: "wb-ai", label: "AI Governance & Telemetry", rail: "AI Controls", tier: "Administration", tabs: [T("governance"), T("llmconfig"), T("llmusage"), T("autodecisionmonitor")] },
   { key: "wb-integrations", label: "Integrations & Outbox", rail: "Interfaces", tier: "Administration", tabs: [T("integrationhub"), T("channelintake"), T("dataconnectors"), T("notifications"), T("apiusage")] },
-  { key: "wb-audit", label: "Audit & Data Protection", rail: "Audit & Privacy", tier: "Administration", tabs: [T("audit"), T("dataprotection"), T("accessreport")] },
+  { key: "wb-audit", label: "Audit & Data Protection", rail: "Audit & Privacy", tier: "Administration", tabs: [T("audit"), T("dataprotection"), T("accessreport"), T("useradmin")] },
 ];
 
 /**

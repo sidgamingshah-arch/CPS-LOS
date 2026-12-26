@@ -351,8 +351,9 @@ public class RarocSourceClient {
      * hold when the rate applied was 1.0, i.e. the balances are in the node's own currency. Asking
      * it this way rather than comparing currency CODES is deliberate on both counts:</p>
      * <ul>
-     *   <li>it needs no base-currency constant here. "INR" is limit-service's
-     *       {@code FxService.BASE}; restating it as a portfolio-service literal would be a second
+     *   <li>it needs no base-currency constant here. The base is limit-service's
+     *       {@code FxService.base()} ({@code helix.deployment.base-currency}, INR as shipped, fixed
+     *       per store); restating it as a portfolio-service literal would be a second
      *       definition of a platform-wide value and would drift the moment the platform's base
      *       changed — while reading it over HTTP would put a fail-SOFT dependency inside a client
      *       whose whole contract is to fail loud;</li>

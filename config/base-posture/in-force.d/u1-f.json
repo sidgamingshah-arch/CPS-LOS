@@ -1,0 +1,24 @@
+{
+  "contract": "helix.base-posture/1",
+  "lane": "u1-f",
+  "inForce": [
+    {
+      "kind": "master",
+      "type": "ORG_STRUCTURE",
+      "key": "DEFAULT",
+      "reason": "The org levels every ORG_UNIT is placed against (config OrgStructureValidator) and that the create forms' branch fields are checked at; illustrative HO / ZONE / REGION / BRANCH, renamed through NOMENCLATURE. Nothing routes, pools, lists or scopes on a level in U1."
+    },
+    {
+      "kind": "master",
+      "type": "ORG_UNIT",
+      "key": "HO",
+      "reason": "The one root unit (head office) a bank's units hang from. It is not a branch, so no deal or counterparty can record it as one; nothing routes, pools, lists or scopes on it in U1."
+    },
+    {
+      "kind": "master",
+      "type": "ACTION_ROLE",
+      "key": "org-branch-reassign",
+      "reason": "The protected-action to role map the branch reassignment gate resolves (CREDIT_HEAD, RM_HEAD). It is a person-only gate, and nothing routes, pools, lists or scopes on a branch in U1."
+    }
+  ]
+}

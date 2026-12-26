@@ -36,7 +36,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PASS, FAIL = 0, 0
 SERVICES = ["config-service", "counterparty-service", "origination-service", "risk-service", "decision-service",
             "portfolio-service", "copilot-service", "limit-service", "workflow-service"]
-CLASSES = ["PromptFence", "PromptSafety", "LlmSafety", "LlmEgressPolicy", "Abstention"]
+CLASSES = ["PromptFence", "PromptSafety", "LlmSafety", "LlmEgressPolicy", "Abstention", "PromptSafetyViews", "InjectionLexicon"]
 
 # Every request capability built in a service, by file, and how its untrusted text reaches the model.
 # "document": the call site fences a document's / a person's free text with PromptFence.document (and plain
@@ -164,6 +164,16 @@ def one_boundary():
     check("GovernedLlmClient checks the egress allow-list before it dispatches", "egress.check(LlmEgressPolicy.Channel.LLM" in gov)
     check("GovernedLlmClient screens every answer (PromptSafety.assess) and withholds an unsafe one",
           "PromptSafety.assess(" in gov and "LlmResult.withheld(" in gov)
+    # U1 lane d: AI CAM's narrative is drafted by the module, not through a request built here, so it is not in INVENTORY
+    # (its rule is about request sites); its import is screened with the same PromptSafety.assess instead.
+    dsvc = ROOT / "decision-service/src/main/java/com/helix/decision/service"
+    guard = (dsvc / "NarrativeGuardrails.java").read_text()
+    memo = (dsvc / "AiCamMemoService.java").read_text()
+    check("AI CAM import: every imported section and every held-section rewrite is screened with PromptSafety.assess",
+          "PromptSafety.assess(" in guard and memo.count("NarrativeGuardrails.screen(") >= 2
+          and memo.count("NarrativeGuardrails.holds(") >= 2, str(memo.count("NarrativeGuardrails.screen(")))
+    check("AI CAM import: the documents it screens against are fenced with PromptFence.document",
+          "PromptFence.document(" in guard)
 
 
 def ocr_boundary():
@@ -208,7 +218,9 @@ def selfcheck():
                 if n.startswith("BOOT-INF/lib/") and n.endswith(".jar"):
                     (libs / Path(n).name).write_bytes(z.read(n))
         src = ROOT / "scripts" / "llm_cassette" / "AiSafetySelfCheck.java"
-        proc = subprocess.run(["java", "-cp", str(libs / "*"), str(src), alt], capture_output=True, text=True,
+        fixture = ROOT / "scripts" / "fixtures" / "adversarial-pack" / "obfuscation.json"
+        i18n = ROOT / "config-service" / "src" / "main" / "resources" / "i18n"
+        proc = subprocess.run(["java", "-cp", str(libs / "*"), str(src), alt, str(fixture), str(i18n)], capture_output=True, text=True,
                               timeout=300, cwd=str(ROOT))
         out = proc.stdout
         for line in out.splitlines():
@@ -217,7 +229,7 @@ def selfcheck():
         passed = len(re.findall(r"^  PASS  ", out, re.M))
         failed = len(re.findall(r"^  FAIL  ", out, re.M))
         check(f"AiSafetySelfCheck ran to completion ({passed} passed, {failed} failed)",
-              proc.returncode == 0 and failed == 0 and passed >= 60, f"exit {proc.returncode}\n{proc.stderr[-2000:]}")
+              proc.returncode == 0 and failed == 0 and passed >= 556, f"exit {proc.returncode}\n{proc.stderr[-2000:]}")
     finally:
         shutil.rmtree(libs, ignore_errors=True)
 

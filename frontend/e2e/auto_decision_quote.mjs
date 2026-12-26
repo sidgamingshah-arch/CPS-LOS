@@ -1,5 +1,5 @@
 /**
- * auto_decision_quote.mjs — BDB H.7 Quick decision in a browser, against the running stack (API proof in
+ * auto_decision_quote.mjs — H.7 Quick decision in a browser, against the running stack (API proof in
  * scripts/e2e_auto_decision_quote.py).
  *   1. As rm.user, Pipeline & RM Book → Quick decision: one PageHeader, the "Indicative — not a decision" notice, the
  *      DETERMINISTIC · POLICY badge and no AI badge; the button is blocked until the required facts are entered.

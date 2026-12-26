@@ -2,6 +2,7 @@ package com.helix.limit.service;
 
 import com.helix.common.actor.ActorIdentity;
 import com.helix.common.db.KeyedLock;
+import com.helix.common.deployment.DeploymentDefaults;
 import com.helix.common.web.ApiException;
 import com.helix.limit.entity.FxDayAnchor;
 import com.helix.limit.entity.FxRateProposal;
@@ -61,7 +62,19 @@ import java.util.regex.Pattern;
 @Component
 public class FxService implements CommandLineRunner {
 
-    public static final String BASE = "INR";
+    /**
+     * The platform base currency: {@code helix.deployment.base-currency} (helix-common {@code DeploymentDefaults};
+     * unset, the shipped {@code INR}). Fixed per store: {@link FxStoreBaseGuard} refuses a boot whose base differs from
+     * the one the store was built in, so once the server listens this equals the store's record.
+     */
+    public static String base() {
+        return DeploymentDefaults.baseCurrency();
+    }
+
+    /** True under the shipped base, where the shipped seed and the shipped no-rate behaviour apply unchanged. */
+    static boolean shippedBase() {
+        return DeploymentDefaults.SHIPPED_BASE_CURRENCY.equals(base());
+    }
 
     private static final Pattern CURRENCY = Pattern.compile("[A-Z]{3}");
     private static final double EPS = 1e-12;
@@ -162,6 +175,8 @@ public class FxService implements CommandLineRunner {
     /**
      * Writes the seed ONLY when the table is empty (first boot). Runs after helix-common's {@code StartupSerialiser}
      * (highest precedence), so two instances booting together seed once: the second finds the first's rows.
+     * The shipped seed is written only under the shipped base ({@code INR}); any other base seeds itself at 1.0 alone,
+     * with no invented cross rate: every other currency's first rate is the maker-checker proposal.
      */
     @Override
     @Transactional
@@ -169,13 +184,46 @@ public class FxService implements CommandLineRunner {
         lockTable();
         if (rateRows.count() > 0) return;
         Instant now = clock.instant();
-        new TreeMap<>(SEED).forEach((ccy, r) ->
+        Map<String, Double> seed = shippedBase() ? SEED : Map.of(base(), 1.0);
+        new TreeMap<>(seed).forEach((ccy, r) ->
                 save(new RateEntry(ccy, r, null, Method.SEED, "seed", List.of(), now, null, null, 1)));
     }
 
+    /**
+     * The base-currency rate of a currency. Under the shipped base a currency with no rate in force converts at 1.0,
+     * exactly as before (a pre-existing behaviour, kept byte-identical). Under any other base it is refused 409
+     * {@code FX_RATE_NOT_IN_FORCE}, never converted at an invented 1.0; the write it was called from rolls back. Under a
+     * non-shipped base the currency is also trimmed ({@code " USD"} reads USD), and a blank one is refused 409
+     * {@code FX_CURRENCY_NOT_STATED} (U2 lane b, b-corr-1); under the shipped base both keep the old behaviour.
+     */
     public double rate(String currency) {
-        String key = currency == null ? BASE : currency.toUpperCase();
-        return rateRows.findByCurrency(key).map(FxRateRecord::getRate).orElse(1.0);
+        if (shippedBase()) {
+            String key = currency == null ? base() : currency.toUpperCase();
+            return rateRows.findByCurrency(key).map(FxRateRecord::getRate).orElse(1.0);
+        }
+        if (currency != null && currency.isBlank()) {
+            throw ApiException.conflict("FX_CURRENCY_NOT_STATED: an amount was given with a blank currency, so it"
+                    + " cannot be converted into this store's base " + base() + " and nothing was written; state the"
+                    + " amount's currency");
+        }
+        String key = currency == null ? base() : normaliseCurrency(currency);
+        java.util.Optional<Double> r = rateRows.findByCurrency(key).map(FxRateRecord::getRate);
+        if (r.isPresent()) return r.get();
+        throw ApiException.conflict("FX_RATE_NOT_IN_FORCE: " + key + " — no " + key + " rate is in force in this"
+                + " store's FX table (base " + base() + "), so an amount in " + key + " cannot be converted; nothing was"
+                + " written. The first rate of a currency is a maker-checker move: POST /api/limits/eod/fx/proposals,"
+                + " approved by a second authorised person");
+    }
+
+    /**
+     * A stated currency in the form the FX table keys it by: stripped and upper-cased ({@code " inr"} is {@code INR});
+     * {@code null} stays {@code null}. Used under a non-shipped base only, by {@link #rate} and by the sites that store
+     * the currency an amount was given in (UtilisationService applyOne / reject, LimitService createRoot / addChild),
+     * so the stored currency is the one the amount was converted at (U2 lane b, round 3). Under the shipped base those
+     * sites store the request's spelling unchanged, as before.
+     */
+    static String normaliseCurrency(String currency) {
+        return currency == null ? null : currency.strip().toUpperCase(Locale.ROOT);
     }
 
     public double toBase(double amount, String currency) {
@@ -461,7 +509,7 @@ public class FxService implements CommandLineRunner {
         if (!Double.isFinite(rate) || rate <= 0) {
             throw new IllegalArgumentException("rate must be positive");
         }
-        if (BASE.equals(key) && rate != 1.0) {
+        if (base().equals(key) && rate != 1.0) {
             throw new IllegalArgumentException("base currency rate is fixed at 1.0");
         }
     }

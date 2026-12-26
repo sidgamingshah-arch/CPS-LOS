@@ -127,7 +127,7 @@ public class LifecycleNotifier {
     }
 
     /**
-     * BDB H.4: after an override / appeal of an AUTOMATED decline committed — workflow evidence only
+     * H.4: after an override / appeal of an AUTOMATED decline committed — workflow evidence only
      * ({@code AUTO_DECISION_REVERSED}), so the engine reopens the lifecycle before the human route is recorded.
      */
     public String onReversal(Long reversalId, String applicationRef) {

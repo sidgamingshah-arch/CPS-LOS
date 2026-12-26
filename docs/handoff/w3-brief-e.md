@@ -1,4 +1,4 @@
-# BDB fast build, week 3, lane e: brief
+# Fast build, week 3, lane e: brief
 
 Read `docs/handoff/w3-brief-common.md` first; its rules bind this lane.
 
@@ -39,7 +39,7 @@ Scope: plan Themes T and S (`docs/RFP-ROADMAP-PLAN.md`), week-3 thin slices only
 **Shared files: lane e's anchors.**
 - Other lanes have their own anchors. Never move, reflow or re-punctuate a neighbour's lines. Each hunk sits at least one unchanged line away from another lane's.
 - **`DecisionService.java`**:
-  - one line in `readRoute`, directly before the `// BDB H.1: origination's eligibility verdict` comment (after `dealFacts` is computed): `shariaGate(reference, risk, exposure, dealFacts);`;
+  - one line in `readRoute`, directly before the `// H.1: origination's eligibility verdict` comment (after `dealFacts` is computed): `shariaGate(reference, risk, exposure, dealFacts);`;
   - the private `shariaGate(...)` method goes after `pending()` and directly before `parseOutcome(...)`. Its optional `@Autowired(required = false) ShariaReviewService` field sits in the same hunk, not in the field block. Lane a's method goes after `parseOutcome`, so `parseOutcome`'s unchanged lines keep the two hunks apart;
   - never touch `routeUnlocked`, `RouteFacts`, `resolveRoute` or `RouteReads` (lane b), or the channel route (lane a);
   - `ShariaReviewService` must not depend on `DecisionService` (no circular bean).

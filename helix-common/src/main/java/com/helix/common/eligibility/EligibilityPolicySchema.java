@@ -15,7 +15,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * The ELIGIBILITY_POLICY master (BDB H.1): one record per product / scheme eligibility policy,
+ * The ELIGIBILITY_POLICY master (H.1): one record per product / scheme eligibility policy,
  * jurisdiction-scoped, maker-checker like every master. One schema, run by config-service at
  * submit and approval (400) and again by the evaluator before it reads a record.
  *
@@ -86,6 +86,8 @@ public final class EligibilityPolicySchema {
         f.put("idvVerified", PolicyCondition.Kind.BOOLEAN);
         f.put("sharePct", PolicyCondition.Kind.NUMBER);
         f.put("designation", PolicyCondition.Kind.TEXT);
+        // U4 lane e: the latest consented, unexpired, current-identity consumer-bureau score (absent otherwise, never 0)
+        f.put("bureauScore", PolicyCondition.Kind.NUMBER);
         PERSON_FACTS = Collections.unmodifiableMap(f);
     }
 

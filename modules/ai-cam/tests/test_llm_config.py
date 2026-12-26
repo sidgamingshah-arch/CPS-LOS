@@ -26,7 +26,9 @@ def _reset_genai_globals():
 
 # ---- master-config storage + validation ----------------------------------
 
-def test_llm_config_put_get_roundtrip(admin_headers):
+def test_llm_config_put_get_roundtrip(admin_headers, monkeypatch):
+    # The host is listed first, as an operator would (CAM_LLM_EGRESS_ALLOWED_HOSTS; loopback only by default).
+    monkeypatch.setenv("CAM_LLM_EGRESS_ALLOWED_HOSTS", "localhost,127.0.0.1,::1,llm.example")
     r = mc.put("/api/masters/llm-config", headers=admin_headers, json={
         "llm_provider": "openai", "genai_base_url": "https://llm.example/v1",
         "genai_model": "m1", "genai_temperature": 0.2})
@@ -66,6 +68,8 @@ def test_llm_config_put_requires_settings_capability(analyst_headers):
 # ---- genai effective provider + reload ------------------------------------
 
 def test_effective_settings_overlay_and_provider(monkeypatch):
+    # The provider is built through make_provider, which holds it to the model egress list (CPS U4f).
+    monkeypatch.setenv("CAM_LLM_EGRESS_ALLOWED_HOSTS", "localhost,127.0.0.1,::1,llm.example")
     monkeypatch.setattr(genai, "_load_overrides", lambda: {
         "llm_provider": "openai", "genai_base_url": "https://llm.example/v1", "genai_model": "m9"})
     genai._overrides = None

@@ -1,5 +1,5 @@
 /**
- * Automated-decision monitoring (BDB H.5) — the kill switch, the QA queue and the deterministic monitoring read of the
+ * Automated-decision monitoring (H.5) — the kill switch, the QA queue and the deterministic monitoring read of the
  * automated decision lane. Nothing here is AI: the lane is a dual-signed rule pack and every figure on this screen is a
  * count of recorded rows, so provenance is DETERMINISTIC · POLICY and no AI badge is ever shown.
  *
@@ -11,8 +11,8 @@
  *  - Monitoring: every rate states its numerator and denominator; no denominator reads Not stated, never 0. A deal a
  *    control referred (the kill switch, a retired or unreadable decline reason code) is not the policy's outcome: the
  *    server leaves it out of the rates and counts it apart. Override and appeal rates count the people's reversals of
- *    automated declines (BDB H.4) over the automated declines of the period; the approval override rate counts the
- *    overrides of automated approvals (BDB week 3) over the automated approvals. A REFER the lane's own check before an
+ *    automated declines (H.4) over the automated declines of the period; the approval override rate counts the
+ *    overrides of automated approvals (week 3) over the automated approvals. A REFER the lane's own check before an
  *    approval produced (a standing decision, eligibility not ELIGIBLE, the DoA tier above the cap) is the lane's
  *    behaviour, so it is counted in the refers and broken out beside them.
  */
@@ -84,7 +84,7 @@ type OutcomeRow = {
   key: string; scheme: string; period?: string; volume: number; autoDeclines: number; refers: number;
   byControl?: number; declineRate?: AutoDecisionRate; referRate?: AutoDecisionRate; qaFlagRate?: AutoDecisionRate;
   overrideRate?: AutoDecisionRate; appealRate?: AutoDecisionRate;
-  // BDB week 3 (H.3): automated approvals, and the people's overrides of them.
+  // Week 3 (H.3): automated approvals, and the people's overrides of them.
   autoApproves?: number; approveRate?: AutoDecisionRate; approvalOverrideRate?: AutoDecisionRate;
 };
 

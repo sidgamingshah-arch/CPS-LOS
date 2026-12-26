@@ -41,6 +41,8 @@ the gateway on the shared stack. Every section asserts what the code did NOT do 
      person's approval and is then FULFILLED; d-correctness-2 — the anonymised person's pending check cannot be decided
      (409 INDIVIDUAL_ANONYMISED) and reads STALE; d-privacy-6 — the role's end reason is anonymised with the rest;
      d-r2-4 — a role of theirs that never ended reads no end reason afterwards (never '[ANONYMISED]');
+     w4 d-privacy-1 — a profile key person absorbed into a person later erased: the person's LINKED event carries no
+     sourceKey, and the candidate reads LINKED and personAnonymised with the reference, role and role id withheld;
      d-privacy-2 — a hold placed on the person's counterparty AFTER the erasure was proposed refuses the approved
      execution (the executor's re-check), nothing is touched;
  11. the live counterparty's master and UBO graph are byte-identical across every act.
@@ -769,6 +771,43 @@ def run(state):
     st, b = complete(er_h["id"], "FULFILLED", "the person's identity, checks and role reasons anonymised")
     check("the erasure is then recorded FULFILLED (nothing of the person refused)",
           st == 200 and b.get("outcome") == "FULFILLED", f"{st} {msg(b)[:200]}")
+
+    # review d-privacy-1 (w4): a candidate absorbed into a person who is later erased never ties the source back to them
+    cp_k = make_cp("PvAbsorb")
+    must(*call("PUT", f"/counterparty/api/counterparties/{cp_k['id']}/profile", {
+        "incorporationDate": "2012-04-01", "ownershipType": "PRIVATE", "customerRiskCategory": "MEDIUM",
+        "keyPersons": [{"personType": "DIRECTOR", "name": f"Khalid Absorbed {SUF}", "designation": "DIRECTOR"}]}),
+         "a profile naming a key person")
+    pk = person("Khalid Absorbed")
+    ref_k = register(pk)["reference"]
+    _, lk = call("GET", f"{IND}/candidates?counterpartyId={cp_k['id']}")
+    kc = next((c for c in (lk or {}).get("candidates") or [] if c.get("sourceKind") == "PROFILE_KEY_PERSON"), None)
+    st, b = call("POST", f"{IND}/candidates/absorb", {
+        "counterpartyId": cp_k["id"], "sourceKind": "PROFILE_KEY_PERSON", "sourceKey": (kc or {}).get("sourceKey"),
+        "individualRef": ref_k, "role": "KEY_PERSON", "designation": "DIRECTOR"}) if kc else (0, None)
+    check("a profile key person absorbed into a registered person (LINKED)",
+          st == 200 and (b or {}).get("state") == "LINKED" and b.get("individualRef") == ref_k, f"{st} {dumps(b)}")
+    linked_ev = [e for e in trail(ref_k) if e.get("eventType") == "INDIVIDUAL_CANDIDATE_LINKED"]
+    check("...the person's INDIVIDUAL_CANDIDATE_LINKED event carries no sourceKey (the trail is never in G3 scope)",
+          linked_ev and all("sourceKey" not in (e.get("detail") or {}) for e in linked_ev)
+          and (kc or {}).get("sourceKey", "-") not in json.dumps(linked_ev), dumps(linked_ev))
+    close(cp_k)
+    st, er_k = dsr("ERASURE", pk["fullName"], {"INDIVIDUAL_REF": ref_k})
+    er_k = must(st, er_k, "register the absorbed person's ERASURE")
+    must(*call("POST", f"{PRIV}/requests/{er_k['id']}/erasure", actor="dpo.officer"), "propose the erasure")
+    st, done = call("POST", f"{PRIV}/requests/{er_k['id']}/erasure/approve", {"note": "obligation run; erase"},
+                    actor="dpo.checker")
+    k_now = read(ref_k)
+    check("...a second person approves: the absorbed person reads anonymised", st == 200
+          and k_now.get("anonymised") is True, f"{st} {dumps(k_now, 300)}")
+    _, lk2 = call("GET", f"{IND}/candidates?counterpartyId={cp_k['id']}")
+    kc2 = next((c for c in (lk2 or {}).get("candidates") or [] if c.get("sourceKey") == (kc or {}).get("sourceKey")), {})
+    check("the candidate still reads LINKED, flagged personAnonymised, with the reference, role and role id withheld",
+          kc2.get("state") == "LINKED" and kc2.get("personAnonymised") is True and kc2.get("individualRef") is None
+          and kc2.get("roleId") is None and kc2.get("role") is None and ref_k not in json.dumps(lk2), dumps(kc2))
+    if er_k.get("id"):
+        complete(er_k["id"], "PARTIALLY_FULFILLED" if ((done or {}).get("erasureResult") or {}).get("refused") else "FULFILLED",
+                 "the absorbed person's identity anonymised")
 
     cp_j = make_cp("PvLitig")
     pj = person("Jamal Held")

@@ -218,12 +218,98 @@ public class OriginationClient {
         }
     }
 
+    /** origination-service's deal structure, narrowed to the one field projection validation reads. */
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    public record StructureViewDto(StructureDto structure) {
+        @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+        public record StructureDto(String applicationReference, String structureType, String copiedFromReference) {
+        }
+    }
+
+    /**
+     * The deal's structure ({@code GET /api/applications/{ref}/structure}), on the bounded client. origination answers
+     * 404 both for a deal with no structure set and for an unknown deal, so a 404 is {@code null} here: the caller
+     * establishes that the deal exists first (projection validation reads the spread of record before this). Anything
+     * else is a 502, never read as "not a renewal".
+     */
+    public StructureViewDto structure(String applicationReference) {
+        try {
+            return boundedClient.get()
+                    .uri("/api/applications/{ref}/structure", applicationReference)
+                    .retrieve()
+                    .body(StructureViewDto.class);
+        } catch (org.springframework.web.client.HttpClientErrorException.NotFound nf) {
+            return null;
+        } catch (Exception e) {
+            throw new ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
+                    "origination-service unavailable for the structure of " + applicationReference + ": "
+                            + UpstreamErrors.reason(e));
+        }
+    }
+
     /**
      * {@link #creditInputs(String)} that returns {@code null} for a deal that does not exist,
      * while still THROWING on an outage. The consolidation path needs that distinction per member:
      * "this sibling's deal is gone" is an exclusion bucket, "origination is down" is a 502 for the
      * whole request.
      */
+    /** Theme T6: one confirmed Islamic contract term of record (today a Musharaka's profit-sharing ratio). */
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    public record IslamicTermDto(Long id, Long facilityId, String facilityRef, String contract, String termKey,
+                                 java.math.BigDecimal bankShare, java.math.BigDecimal customerShare,
+                                 Long sourceDocumentId, String sourceSha256, String enteredBy, String confirmedBy,
+                                 String confirmedAt) {
+    }
+
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    public record IslamicTermsDto(String applicationReference, java.util.List<IslamicTermDto> termsOfRecord) {
+    }
+
+    /**
+     * Theme T6: the deal's confirmed Islamic contract terms of record, read STRICTLY: an outage is 502 and nothing is
+     * priced (a Musharaka's ratio is never read as Not stated because origination could not answer).
+     */
+    public java.util.List<IslamicTermDto> islamicTerms(String applicationReference) {
+        try {
+            IslamicTermsDto out = client.get().uri("/api/applications/{ref}/islamic-terms", applicationReference)
+                    .retrieve().body(IslamicTermsDto.class);
+            return out == null || out.termsOfRecord() == null ? java.util.List.of() : out.termsOfRecord();
+        } catch (Exception e) {
+            throw new ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
+                    "origination-service unavailable: the Musharaka profit-sharing terms of " + applicationReference
+                            + " cannot be read (" + UpstreamErrors.reason(e) + "); nothing was priced");
+        }
+    }
+
+    /** U4 lane c: one guarantee cover of record, as origination's deal-of-record read states it. */
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    public record GuaranteeCoverDto(Long id, Long facilityId, String facilityRef, String schemeCode,
+                                    Integer schemeVersion, java.math.BigDecimal amount, String currency) {
+    }
+
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    public record GuaranteeCoversDto(String applicationReference, java.util.List<GuaranteeCoverDto> coversOfRecord,
+                                     java.util.List<java.util.Map<String, Object>> excluded) {
+    }
+
+    /**
+     * U4 lane c: the deal's guarantee covers of record, read STRICTLY and only when the LGD_MAP in force declares
+     * {@code guarantee_cover}: an outage is 502 and nothing is rated (a cover is never read as absent because
+     * origination could not answer).
+     */
+    public GuaranteeCoversDto guaranteeCovers(String applicationReference) {
+        try {
+            GuaranteeCoversDto out = client.get().uri("/api/applications/{ref}/guarantee-covers", applicationReference)
+                    .retrieve().body(GuaranteeCoversDto.class);
+            if (out == null) throw new IllegalStateException("an empty answer");
+            return out;
+        } catch (Exception e) {
+            throw new ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
+                    "origination-service unavailable: the guarantee covers of " + applicationReference
+                            + " cannot be read (" + UpstreamErrors.reason(e) + "); nothing was rated");
+        }
+    }
+
     public CreditInputsDto creditInputsOrNull(String applicationReference) {
         try {
             return creditInputs(applicationReference);

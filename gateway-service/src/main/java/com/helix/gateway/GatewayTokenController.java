@@ -15,7 +15,6 @@ import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
-import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -178,9 +177,7 @@ public class GatewayTokenController {
     }
 
     static String address(ServerHttpRequest req) {
-        InetSocketAddress remote = req.getRemoteAddress();
-        if (remote == null) return "unknown";
-        return remote.getAddress() != null ? remote.getAddress().getHostAddress() : remote.getHostString();
+        return ClientAddress.of(req);   // F3: the socket peer, or the trusted proxy's last X-Forwarded-For entry
     }
 
     static ResponseEntity<Map<String, Object>> oauthError(HttpStatus status, String error, String description) {

@@ -19,7 +19,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * One automated-decision evaluation (BDB H.3): an AUTO_DECISION_POLICY pack version applied to a deal's
+ * One automated-decision evaluation (H.3): an AUTO_DECISION_POLICY pack version applied to a deal's
  * facts of record, with what it decided (AUTO_DECLINE, the credit decision it created) or why it REFERRED
  * the deal to the human route. Unique per (application, pack, version, inputs fingerprint): evaluating the
  * same facts under the same pack again returns this row (idempotent), never a second decision.

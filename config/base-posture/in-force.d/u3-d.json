@@ -1,0 +1,10 @@
+{
+  "contract": "helix.base-posture/1",
+  "lane": "u3-d",
+  "note": "Week U3 lane d (Account Aggregator consents). AA_CONSENT_POLICY/DEFAULT ships ILLUSTRATIVE and OFF (payload active:false), so it needs no line here; these three seeds ship in force.",
+  "inForce": [
+    {"kind": "master", "type": "ACTION_ROLE", "key": "aa-consent-manage", "reason": "the protected-action to role map every RBAC gate resolves"},
+    {"kind": "master", "type": "RETENTION_RULE", "key": "AA_CONSENTS", "reason": "illustrative retention rules; a sweep is a dry run until a second person approves"},
+    {"kind": "master", "type": "RETENTION_RULE", "key": "AA_STATEMENTS", "reason": "illustrative retention rules; a sweep is a dry run until a second person approves"}
+  ]
+}

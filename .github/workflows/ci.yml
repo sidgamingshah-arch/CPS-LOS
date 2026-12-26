@@ -5,7 +5,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, product/base, 'client/**']
   workflow_dispatch: {}
 
 permissions:
@@ -37,6 +37,44 @@ jobs:
           persist-credentials: false
       - name: Load suite self-test (percentiles, gates, targets file, reserved ports; no stack)
         run: python3 scripts/perf_load_suite.py --selftest
+      - name: Deploy templates lint (catalogue, every DEPLOYMENT-AWS criterion; self-test first)
+        run: python3 scripts/check_deploy_templates.py --selftest && python3 scripts/check_deploy_templates.py
+
+  deploy-helm-static:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Kubernetes chart lint (catalogue, every DEPLOYMENT-K8S criterion; self-test first; no helm binary)
+        run: python3 scripts/check_deploy_templates.py --k8s --selftest && python3 scripts/check_deploy_templates.py --k8s
+      - name: ISO 27001 / 42001 control map (self-test first)
+        run: python3 scripts/check_iso_controls.py --selftest && python3 scripts/check_iso_controls.py
+
+  content-guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Client-content guard self-test
+        run: python3 scripts/check_client_content.py --selftest
+      - name: No client label in the tree (policy scripts/client_content_policy.json)
+        env:
+          REF: ${{ github.base_ref || github.ref_name }}
+        run: python3 scripts/check_client_content.py --ref "$REF"
+      - name: Thin-overlay guard self-test
+        run: python3 scripts/check_overlay_thin.py --selftest
+      - name: A client branch adds data under client/<name>/ only (R2)
+        if: startsWith(github.base_ref || github.ref_name, 'client/')
+        env:
+          REF: ${{ github.base_ref || github.ref_name }}
+        run: python3 scripts/check_overlay_thin.py --ref "$REF" --base origin/product/base
+      - name: The regression manifest (base suites and any client hook) loads
+        run: python3 scripts/run_regression.py --list
 
   backend:
     runs-on: ubuntu-latest
@@ -62,6 +100,8 @@ jobs:
         run: python3 scripts/check_http_client_timeouts.py
       - name: The HTTP client inventory is current
         run: python3 scripts/gen_http_client_inventory.py --check
+      - name: Every seeded master type is in the Master Data catalogue
+        run: python3 scripts/check_masters_catalogue.py --selftest && python3 scripts/check_masters_catalogue.py
 
   frontend:
     runs-on: ubuntu-latest

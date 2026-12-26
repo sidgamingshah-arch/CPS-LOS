@@ -101,4 +101,12 @@ public class WorkflowApproval {
     @CreationTimestamp
     @Column(updatable = false)
     private Instant castAt;
+
+    /**
+     * Theme T (T1a, V1.310): the SERVICE principal that recorded this vote on the scholar's behalf, on a stage declared
+     * SHARIA_BOARD_VOTE ({@code helix.workflow.sharia-vote.recorders}). Null on every other vote and on every vote cast
+     * before V1.310, so a week-3 direct engine vote reads as such.
+     */
+    @Column(name = "recorded_by", length = 120)
+    private String recordedBy;
 }

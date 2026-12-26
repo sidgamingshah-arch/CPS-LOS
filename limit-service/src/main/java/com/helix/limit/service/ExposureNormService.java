@@ -153,7 +153,7 @@ public class ExposureNormService {
             ccy = jurisdictionCurrency.get(jurisdiction.toUpperCase(Locale.ROOT));
             ccySource = SRC_JURISDICTION;
         } else {
-            ccy = FxService.BASE;
+            ccy = FxService.base();
             ccySource = SRC_FX_BASE;
         }
 
@@ -236,7 +236,7 @@ public class ExposureNormService {
             } else {
                 for (LimitNode l : ls) base += higher(l);
             }
-            double converted = convert(table, base, FxService.BASE, ccy, legs, "limit tree " + r.getReference());
+            double converted = convert(table, base, FxService.base(), ccy, legs, "limit tree " + r.getReference());
             rootExposure.put(r.getId(), converted);
             bookTotal += converted;
             if (r.getApplicationRef() != null) bookApps.add(r.getApplicationRef());
@@ -396,7 +396,7 @@ public class ExposureNormService {
         } else {
             Map<String, Object> fxView = new LinkedHashMap<>();
             fxView.put("source", FX_SOURCE);
-            fxView.put("base", FxService.BASE);
+            fxView.put("base", FxService.base());
             fxView.put("snapshotVersion", table.version());
             Map<String, Object> legView = new LinkedHashMap<>();
             for (String leg : legs) {

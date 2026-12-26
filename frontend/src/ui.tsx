@@ -2092,6 +2092,7 @@ export function Select({
 export function CodeSelect({
   domain, value, onChange, placeholder, autoSingle = true, disabled, ariaLabel, id, className, filter,
   applyMasterDefault = true,
+  jurisdiction,
 }: {
   domain: string;
   value: string;
@@ -2110,8 +2111,10 @@ export function CodeSelect({
    * pre-filled kind would be treated as ground truth at 0.99 and suppress review (critic 7).
    */
   applyMasterDefault?: boolean;
+  /** Theme T: the jurisdiction whose scoped values are offered too (an Islamic type only where it is enabled). */
+  jurisdiction?: string;
 }) {
-  const values = useCodes(domain);
+  const values = useCodes(domain, jurisdiction);
   const shown = filter ? values.filter((v) => filter(v.code, v.label)) : values;
   const opts = shown.map((v) => ({ code: v.code, label: v.label }));
   const codesKey = opts.map((o) => o.code).join("|");
@@ -3587,11 +3590,40 @@ export function TableScroll({ children }: { children: React.ReactNode }) {
 function cssToken(name: string): string {
   try { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); } catch { return ""; }
 }
+/** The bundled script faces a bilingual preview needs (U3 lane f). A srcdoc iframe inherits none of the app's
+ *  @font-face rules, so a document marked lang="ar" / lang="hi" gets them copied in, each url() resolved against its
+ *  own stylesheet; every other document's frame is byte-identical. */
+const SCRIPT_FACES: Record<string, string> = { ar: "IBM Plex Sans Arabic", hi: "IBM Plex Sans Devanagari" };
+function scriptFaceCss(html: string, font: string): string {
+  const wanted = Object.keys(SCRIPT_FACES).filter((l) => html.includes(`lang="${l}"`));
+  if (!wanted.length) return "";
+  const families = wanted.map((l) => SCRIPT_FACES[l]);
+  const out: string[] = [];
+  for (const sheet of Array.from(document.styleSheets)) {
+    let rules: CSSRuleList;
+    try { rules = sheet.cssRules; } catch { continue; }
+    const base = sheet.href ?? document.baseURI;
+    for (const r of Array.from(rules)) {
+      if (!(r instanceof CSSFontFaceRule)) continue;
+      const fam = r.style.getPropertyValue("font-family").replace(/["']/g, "").trim();
+      if (!families.includes(fam)) continue;
+      out.push(r.cssText.replace(/url\((["']?)([^"')]+)\1\)/g, (_m, _q, u) => {
+        try { return `url("${new URL(u, base).href}")`; } catch { return `url("${u}")`; }
+      }));
+    }
+  }
+  const [first, ...rest] = font ? font.split(",") : [];
+  for (const l of wanted) {
+    const stack = first ? [first.trim(), `"${SCRIPT_FACES[l]}"`, ...rest.map((x) => x.trim())].join(", ") : `"${SCRIPT_FACES[l]}"`;
+    out.push(`[lang="${l}"]{font-family:${stack}}`);
+  }
+  return out.join("");
+}
 function frameDoc(html: string): string {
   const paper = cssToken("--paper"), ink = cssToken("--ink"), font = cssToken("--font-sans");
   const style = `<style>html,body{margin:0}body{padding:18px 22px;${paper ? `background:${paper};` : ""}${ink ? `color:${ink};` : ""}`
     + `${font ? `font-family:${font};` : ""}font-size:13px;line-height:1.55}a{pointer-events:none}img{max-width:100%}`
-    + `table{border-collapse:collapse;max-width:100%}td,th{padding:4px 6px}</style>`;
+    + `table{border-collapse:collapse;max-width:100%}td,th{padding:4px 6px}${scriptFaceCss(html, font)}</style>`;
   const head = `<meta charset="utf-8"><base target="_blank">${style}`;
   if (/<head[\s>]/i.test(html)) return html.replace(/<head([^>]*)>/i, `<head$1>${head}`);
   if (/<html[\s>]/i.test(html)) return html.replace(/<html([^>]*)>/i, `<html$1><head>${head}</head>`);

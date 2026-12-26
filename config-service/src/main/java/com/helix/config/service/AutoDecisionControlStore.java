@@ -24,7 +24,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * BDB H.5 — the store behind the automated-decision kill switch, {@code AUTO_DECISION_CONTROL} (one master record per
+ * H.5 — the store behind the automated-decision kill switch, {@code AUTO_DECISION_CONTROL} (one master record per
  * scope: {@code ALL}, {@code PACK:<code>}, {@code SCHEME:<scheme>[@<pack>]}). The ONE source of truth for "is this
  * automated lane suspended" (it absorbed {@code AUTO_DECISION_SUSPENSION}, V2.160).
  *

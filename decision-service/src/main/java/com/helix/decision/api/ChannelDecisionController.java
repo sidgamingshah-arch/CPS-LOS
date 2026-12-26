@@ -14,7 +14,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.Map;
 
 /**
- * BDB H.7: a channel's instant decision.
+ * H.7: a channel's instant decision.
  * <ul>
  *   <li>{@code POST /api/channel-decisions/{ref}} and {@code GET /api/channel-decisions/{ref}} — the channel's (an API
  *       client's scope);</li>

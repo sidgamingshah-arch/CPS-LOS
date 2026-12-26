@@ -75,6 +75,31 @@
 
     <build>
         <finalName>decision-service</finalName>
+        <!-- Theme O (week 4), U3 lane f: the print page of a bilingual document embeds the print faces (Arabic,
+             Devanagari; helix-common PrintFaces). They are copied into the
+             jar at build time from the ONE vendored file under frontend/src/assets/fonts (never a second copy in git),
+             with the manifest PrintFonts checks each file's sha256 against and the OFL licence. A <resources> block
+             REPLACES Maven's default, so src/main/resources (migrations, application.yml) is re-declared first. -->
+        <resources>
+            <resource>
+                <directory>src/main/resources</directory>
+                <filtering>false</filtering>
+            </resource>
+            <resource>
+                <directory>${project.basedir}/../frontend/src/assets/fonts</directory>
+                <targetPath>print-fonts</targetPath>
+                <filtering>false</filtering>
+                <includes>
+                    <include>ibm-plex-sans-arabic-arabic-400-normal.woff2</include>
+                    <include>ibm-plex-sans-arabic-arabic-700-normal.woff2</include>
+                    <include>fonts-manifest.json</include>
+                    <include>IBM-Plex-Sans-Arabic-OFL.txt</include>
+                    <include>ibm-plex-sans-devanagari-devanagari-400-normal.woff2</include>
+                    <include>ibm-plex-sans-devanagari-devanagari-700-normal.woff2</include>
+                    <include>IBM-Plex-Sans-Devanagari-OFL.txt</include>
+                </includes>
+            </resource>
+        </resources>
         <plugins>
             <plugin>
                 <groupId>org.springframework.boot</groupId>

@@ -1,5 +1,5 @@
 /**
- * Asset Quality Dashboard (Theme M, BDB; screen key `portfoliodashboard`) — read-only and deterministic. DPD buckets by
+ * Asset Quality Dashboard (Theme M; screen key `portfoliodashboard`) — read-only and deterministic. DPD buckets by
  * the governed PROVISIONING pack's IRAC / SMA classes, related-party exposure, the EAD-weighted average yield as priced,
  * the top-N ECL and the top defaulters, all from portfolio-service `GET /api/portfolio/dashboard`
  * (report-dataset-bankwide, so the screen opens only for the roles holding it: role-scope.ts FALLBACK). Money is in ONE

@@ -1,0 +1,533 @@
+{
+ "algorithm": "helix-concept-hash/1",
+ "label": "helix-concept-hash-v1",
+ "dimensions": 256,
+ "conceptWeight": 2.0,
+ "illustrative": true,
+ "contentNote": "ILLUSTRATIVE generic English credit vocabulary grouped by meaning. It quotes no regulator, standard or vendor and names no institution. A deterministic lexicon, not a learned model: it finds only the synonyms it lists.",
+ "concepts": [
+  {
+   "id": "collateral",
+   "terms": [
+    "collateral",
+    "security",
+    "pledge",
+    "hypothecation",
+    "lien",
+    "mortgage",
+    "charge",
+    "encumbrance",
+    "secured"
+   ]
+  },
+  {
+   "id": "repayment",
+   "terms": [
+    "repayment",
+    "instalment",
+    "installment",
+    "amortisation",
+    "amortization",
+    "repay"
+   ]
+  },
+  {
+   "id": "leverage",
+   "terms": [
+    "leverage",
+    "gearing",
+    "indebtedness",
+    "overborrowing"
+   ]
+  },
+  {
+   "id": "interest",
+   "terms": [
+    "interest",
+    "coupon",
+    "yield"
+   ]
+  },
+  {
+   "id": "loan",
+   "terms": [
+    "loan",
+    "facility",
+    "advance",
+    "accommodation"
+   ]
+  },
+  {
+   "id": "margin",
+   "terms": [
+    "margin",
+    "haircut"
+   ]
+  },
+  {
+   "id": "covenant",
+   "terms": [
+    "covenant",
+    "undertaking",
+    "stipulation"
+   ]
+  },
+  {
+   "id": "guarantee",
+   "terms": [
+    "guarantee",
+    "guaranty",
+    "surety",
+    "indemnity"
+   ]
+  },
+  {
+   "id": "default",
+   "terms": [
+    "default",
+    "delinquency",
+    "arrear",
+    "overdue",
+    "npa"
+   ]
+  },
+  {
+   "id": "borrower",
+   "terms": [
+    "borrower",
+    "obligor",
+    "debtor",
+    "applicant"
+   ]
+  },
+  {
+   "id": "lender",
+   "terms": [
+    "lender",
+    "creditor",
+    "financier"
+   ]
+  },
+  {
+   "id": "valuation",
+   "terms": [
+    "valuation",
+    "appraisal",
+    "valuer",
+    "appraiser"
+   ]
+  },
+  {
+   "id": "tenor",
+   "terms": [
+    "tenor",
+    "tenure",
+    "maturity"
+   ]
+  },
+  {
+   "id": "profit",
+   "terms": [
+    "profit",
+    "earning",
+    "income",
+    "surplus"
+   ]
+  },
+  {
+   "id": "revenue",
+   "terms": [
+    "revenue",
+    "turnover",
+    "sales"
+   ]
+  },
+  {
+   "id": "liquidity",
+   "terms": [
+    "liquidity",
+    "cashflow"
+   ]
+  },
+  {
+   "id": "equity",
+   "terms": [
+    "equity",
+    "networth"
+   ]
+  },
+  {
+   "id": "asset",
+   "terms": [
+    "asset",
+    "property",
+    "premise"
+   ]
+  },
+  {
+   "id": "inventory",
+   "terms": [
+    "inventory",
+    "stock",
+    "goods"
+   ]
+  },
+  {
+   "id": "receivable",
+   "terms": [
+    "receivable",
+    "dues"
+   ]
+  },
+  {
+   "id": "insurance",
+   "terms": [
+    "insurance",
+    "assurance"
+   ]
+  },
+  {
+   "id": "sanction",
+   "terms": [
+    "sanction",
+    "approval",
+    "authorisation",
+    "authorization"
+   ]
+  },
+  {
+   "id": "decline",
+   "terms": [
+    "decline",
+    "rejection",
+    "refusal"
+   ]
+  },
+  {
+   "id": "condition",
+   "terms": [
+    "condition",
+    "prerequisite",
+    "requirement"
+   ]
+  },
+  {
+   "id": "drawdown",
+   "terms": [
+    "drawdown",
+    "disbursement",
+    "utilisation",
+    "utilization"
+   ]
+  },
+  {
+   "id": "limit",
+   "terms": [
+    "limit",
+    "ceiling",
+    "cap",
+    "threshold"
+   ]
+  },
+  {
+   "id": "exposure",
+   "terms": [
+    "exposure",
+    "outstanding"
+   ]
+  },
+  {
+   "id": "restructuring",
+   "terms": [
+    "restructuring",
+    "rescheduling",
+    "refinancing"
+   ]
+  },
+  {
+   "id": "fraud",
+   "terms": [
+    "fraud",
+    "misrepresentation",
+    "forgery"
+   ]
+  },
+  {
+   "id": "audit",
+   "terms": [
+    "audit",
+    "inspection",
+    "examination"
+   ]
+  },
+  {
+   "id": "document",
+   "terms": [
+    "document",
+    "deed",
+    "instrument"
+   ]
+  },
+  {
+   "id": "registration",
+   "terms": [
+    "registration",
+    "filing"
+   ]
+  },
+  {
+   "id": "penalty",
+   "terms": [
+    "penalty",
+    "fine",
+    "surcharge"
+   ]
+  },
+  {
+   "id": "fee",
+   "terms": [
+    "fee",
+    "commission"
+   ]
+  },
+  {
+   "id": "tax",
+   "terms": [
+    "tax",
+    "duty",
+    "levy",
+    "cess"
+   ]
+  },
+  {
+   "id": "currency",
+   "terms": [
+    "currency",
+    "forex"
+   ]
+  },
+  {
+   "id": "hedge",
+   "terms": [
+    "hedge",
+    "hedging",
+    "derivative",
+    "swap"
+   ]
+  },
+  {
+   "id": "sector",
+   "terms": [
+    "sector",
+    "industry"
+   ]
+  },
+  {
+   "id": "risk",
+   "terms": [
+    "risk",
+    "hazard"
+   ]
+  },
+  {
+   "id": "rating",
+   "terms": [
+    "rating",
+    "grade",
+    "score"
+   ]
+  },
+  {
+   "id": "provision",
+   "terms": [
+    "provision",
+    "impairment",
+    "allowance",
+    "reserve"
+   ]
+  },
+  {
+   "id": "writeoff",
+   "terms": [
+    "writeoff",
+    "chargeoff"
+   ]
+  },
+  {
+   "id": "promoter",
+   "terms": [
+    "promoter",
+    "sponsor",
+    "founder",
+    "shareholder"
+   ]
+  },
+  {
+   "id": "director",
+   "terms": [
+    "director",
+    "management"
+   ]
+  },
+  {
+   "id": "subsidiary",
+   "terms": [
+    "subsidiary",
+    "affiliate"
+   ]
+  },
+  {
+   "id": "merger",
+   "terms": [
+    "merger",
+    "amalgamation",
+    "acquisition",
+    "takeover"
+   ]
+  },
+  {
+   "id": "overdraft",
+   "terms": [
+    "overdraft",
+    "revolver"
+   ]
+  },
+  {
+   "id": "export",
+   "terms": [
+    "export",
+    "shipment"
+   ]
+  },
+  {
+   "id": "monitoring",
+   "terms": [
+    "monitoring",
+    "surveillance",
+    "oversight",
+    "tracking"
+   ]
+  },
+  {
+   "id": "renewal",
+   "terms": [
+    "renewal",
+    "rollover",
+    "extension"
+   ]
+  },
+  {
+   "id": "prepayment",
+   "terms": [
+    "prepayment",
+    "foreclosure",
+    "preclosure"
+   ]
+  },
+  {
+   "id": "moratorium",
+   "terms": [
+    "moratorium",
+    "deferment",
+    "deferral"
+   ]
+  },
+  {
+   "id": "sustainability",
+   "terms": [
+    "environmental",
+    "esg",
+    "sustainability"
+   ]
+  },
+  {
+   "id": "compliance",
+   "terms": [
+    "compliance",
+    "adherence",
+    "conformity"
+   ]
+  },
+  {
+   "id": "breach",
+   "terms": [
+    "breach",
+    "violation",
+    "contravention",
+    "infringement"
+   ]
+  },
+  {
+   "id": "waiver",
+   "terms": [
+    "waiver",
+    "relaxation",
+    "dispensation",
+    "exemption"
+   ]
+  },
+  {
+   "id": "land",
+   "terms": [
+    "land",
+    "plot",
+    "parcel"
+   ]
+  },
+  {
+   "id": "vehicle",
+   "terms": [
+    "vehicle",
+    "automobile",
+    "car"
+   ]
+  },
+  {
+   "id": "machinery",
+   "terms": [
+    "machinery",
+    "equipment",
+    "plant"
+   ]
+  },
+  {
+   "id": "cash",
+   "terms": [
+    "cash",
+    "money",
+    "fund"
+   ]
+  },
+  {
+   "id": "annual",
+   "terms": [
+    "annual",
+    "yearly"
+   ]
+  },
+  {
+   "id": "contract",
+   "terms": [
+    "contract",
+    "agreement",
+    "arrangement"
+   ]
+  },
+  {
+   "id": "notice",
+   "terms": [
+    "notice",
+    "notification",
+    "intimation"
+   ]
+  },
+  {
+   "id": "payment",
+   "terms": [
+    "payment",
+    "remittance",
+    "settlement"
+   ]
+  }
+ ]
+}

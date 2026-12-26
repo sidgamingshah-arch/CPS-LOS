@@ -45,6 +45,15 @@ public class ScreeningIngestionService {
 
     @Transactional
     public Result ingest(Long counterpartyId, Envelope<RawScreeningPayload> envelope, String actor) {
+        return ingest(counterpartyId, envelope, actor, null);
+    }
+
+    /**
+     * Theme P week 4: as {@link #ingest(Long, Envelope, String)}, each hit tagged with the external data hub record it
+     * landed from ({@code externalRecordId}; null leaves the hits exactly as the three-argument form stores them).
+     */
+    @Transactional
+    public Result ingest(Long counterpartyId, Envelope<RawScreeningPayload> envelope, String actor, Long externalRecordId) {
         Counterparty cp = counterparties.findById(counterpartyId)
                 .orElseThrow(() -> ApiException.notFound("No counterparty: " + counterpartyId));
         String key = envelope.idempotencyKey();
@@ -76,6 +85,7 @@ public class ScreeningIngestionService {
                     .formatted(envelope.vendor(), prov.sourceReference(), HumanText.list(h.matchedAttributes())));
             hit.setRationaleSource("EXTERNAL");
             hit.setDisposition(ScreeningDisposition.OPEN.name());
+            hit.setExternalRecordId(externalRecordId);
             hits.save(hit);
             persisted++;
         }

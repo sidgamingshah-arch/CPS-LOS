@@ -1,0 +1,2172 @@
+{
+  "contract": "helix.jurisdiction-pack.pack-review/1",
+  "jurisdiction": "IN-RBI",
+  "illustrative": true,
+  "loaded": false,
+  "reviewedOn": "2026-12-24",
+  "note": "The review of every regulatory value of the seeded IN-RBI rule packs. Content, NOT loaded by any seeder. A SOURCED_* value quotes an RBI publication retrieved verbatim from rbi.org.in, its figure inside the quote; NOT_STATED means no source was retrieved or the source states the value under conditions the pack cannot express; BANK_SUPPLIED is a figure about the bank or its own vocabulary. No figure is written from memory. A SOURCED_CHANGE without heldFor is drafted, unsigned and inactive, only by the pack-revisions overlay; a heldFor NPA_STAGING value is never drafted into PROVISIONING. The bank's compliance function confirms each source is the one in force before a signer signs a draft (docs/JURISDICTION-PACK-IN-RBI.md).",
+  "packs": [
+    {
+      "type": "CAPITAL_SA",
+      "seededCode": "rbi_sa_directions_2026",
+      "seededVersion": 1,
+      "scope": "LEAVES",
+      "entries": [
+        {
+          "id": "CS-01",
+          "path": "/unrated_risk_weights/SOVEREIGN",
+          "unit": "RATIO",
+          "seeded": 0.0,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "CS-02",
+          "path": "/unrated_risk_weights/BANK",
+          "unit": "RATIO",
+          "seeded": 0.4,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "CS-03",
+          "path": "/unrated_risk_weights/CORPORATE",
+          "unit": "RATIO",
+          "seeded": 1.0,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "CS-04",
+          "path": "/unrated_risk_weights/SME_CORPORATE",
+          "unit": "RATIO",
+          "seeded": 0.85,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "CS-05",
+          "path": "/unrated_risk_weights/SPECIALISED_LENDING",
+          "unit": "RATIO",
+          "seeded": 1.0,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "CS-06",
+          "path": "/unrated_risk_weights/EQUITY",
+          "unit": "RATIO",
+          "seeded": 2.5,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "CS-07",
+          "path": "/unrated_risk_weights/OTHER",
+          "unit": "RATIO",
+          "seeded": 1.0,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "CS-08",
+          "path": "/below_investment_grade_corporate_rw",
+          "unit": "RATIO",
+          "seeded": 1.5,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "CS-09",
+          "path": "/slotting_risk_weights/STRONG",
+          "unit": "RATIO",
+          "seeded": 0.7,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "CS-10",
+          "path": "/slotting_risk_weights/GOOD",
+          "unit": "RATIO",
+          "seeded": 0.9,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "CS-11",
+          "path": "/slotting_risk_weights/SATISFACTORY",
+          "unit": "RATIO",
+          "seeded": 1.15,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "CS-12",
+          "path": "/slotting_risk_weights/WEAK",
+          "unit": "RATIO",
+          "seeded": 2.5,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "CS-13",
+          "path": "/slotting_risk_weights/DEFAULT",
+          "unit": "RATIO",
+          "seeded": 0.0,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "CS-14",
+          "path": "/ccf_undrawn_commitment",
+          "unit": "RATIO",
+          "seeded": 0.4,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "CS-15",
+          "path": "/ccf_trade_contingent",
+          "unit": "RATIO",
+          "seeded": 0.2,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "CS-16",
+          "path": "/ccf_direct_credit_substitute",
+          "unit": "RATIO",
+          "seeded": 1.0,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "CS-17",
+          "path": "/ccf_by_facility_type/REVOLVING_CREDIT",
+          "unit": "CODE",
+          "seeded": "ccf_undrawn_commitment",
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own mapping of its product vocabulary to CCF keys, which no circular states"
+        },
+        {
+          "id": "CS-18",
+          "path": "/ccf_by_facility_type/TRADE_LINE",
+          "unit": "CODE",
+          "seeded": "ccf_trade_contingent",
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own mapping of its product vocabulary to CCF keys, which no circular states"
+        },
+        {
+          "id": "CS-19",
+          "path": "/ccf_by_facility_type/GUARANTEE",
+          "unit": "CODE",
+          "seeded": "ccf_direct_credit_substitute",
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own mapping of its product vocabulary to CCF keys, which no circular states"
+        },
+        {
+          "id": "CS-20",
+          "path": "/ccf_by_facility_type/BANK_GUARANTEE",
+          "unit": "CODE",
+          "seeded": "ccf_direct_credit_substitute",
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own mapping of its product vocabulary to CCF keys, which no circular states"
+        },
+        {
+          "id": "CS-21",
+          "path": "/ccf_by_facility_type/LETTER_OF_CREDIT",
+          "unit": "CODE",
+          "seeded": "ccf_direct_credit_substitute",
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own mapping of its product vocabulary to CCF keys, which no circular states"
+        },
+        {
+          "id": "CS-22",
+          "path": "/crm_collateral_haircuts/CASH",
+          "unit": "RATIO",
+          "seeded": 0.0,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "CS-23",
+          "path": "/crm_collateral_haircuts/GOVT_SECURITIES",
+          "unit": "RATIO",
+          "seeded": 0.02,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "CS-24",
+          "path": "/crm_collateral_haircuts/EQUITY_LISTED",
+          "unit": "RATIO",
+          "seeded": 0.25,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "CS-25",
+          "path": "/crm_collateral_haircuts/PROPERTY",
+          "unit": "RATIO",
+          "seeded": 0.4,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "CS-26",
+          "path": "/crm_collateral_haircuts/RECEIVABLES",
+          "unit": "RATIO",
+          "seeded": 0.5,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "CS-27",
+          "path": "/due_diligence_uplift",
+          "unit": "RATIO",
+          "seeded": 0.25,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "CS-28",
+          "path": "/capital_ratio_min",
+          "unit": "RATIO",
+          "seeded": 0.09,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        }
+      ]
+    },
+    {
+      "type": "ECRA_MAPPING",
+      "seededCode": "rbi_ecra_2026",
+      "seededVersion": 1,
+      "scope": "LEAVES",
+      "entries": [
+        {
+          "id": "EC-01",
+          "path": "/corporate/AAA_AA",
+          "unit": "RATIO",
+          "seeded": 0.2,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "EC-02",
+          "path": "/corporate/A",
+          "unit": "RATIO",
+          "seeded": 0.5,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "EC-03",
+          "path": "/corporate/BBB",
+          "unit": "RATIO",
+          "seeded": 1.0,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "EC-04",
+          "path": "/corporate/BB",
+          "unit": "RATIO",
+          "seeded": 1.0,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "EC-05",
+          "path": "/corporate/B_AND_BELOW",
+          "unit": "RATIO",
+          "seeded": 1.5,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "EC-06",
+          "path": "/corporate/UNRATED",
+          "unit": "RATIO",
+          "seeded": 1.0,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "EC-07",
+          "path": "/bank/AAA_AA",
+          "unit": "RATIO",
+          "seeded": 0.2,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "EC-08",
+          "path": "/bank/A",
+          "unit": "RATIO",
+          "seeded": 0.3,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "EC-09",
+          "path": "/bank/BBB",
+          "unit": "RATIO",
+          "seeded": 0.5,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "EC-10",
+          "path": "/bank/BB",
+          "unit": "RATIO",
+          "seeded": 1.0,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "EC-11",
+          "path": "/bank/B_AND_BELOW",
+          "unit": "RATIO",
+          "seeded": 1.5,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "EC-12",
+          "path": "/bank/UNRATED",
+          "unit": "RATIO",
+          "seeded": 0.4,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "EC-13",
+          "path": "/internal_grade_to_bucket/AAA",
+          "unit": "CODE",
+          "seeded": "AAA_AA",
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own mapping of its internal master scale to rating buckets, which no circular states"
+        },
+        {
+          "id": "EC-14",
+          "path": "/internal_grade_to_bucket/AA",
+          "unit": "CODE",
+          "seeded": "AAA_AA",
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own mapping of its internal master scale to rating buckets, which no circular states"
+        },
+        {
+          "id": "EC-15",
+          "path": "/internal_grade_to_bucket/A",
+          "unit": "CODE",
+          "seeded": "A",
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own mapping of its internal master scale to rating buckets, which no circular states"
+        },
+        {
+          "id": "EC-16",
+          "path": "/internal_grade_to_bucket/BBB",
+          "unit": "CODE",
+          "seeded": "BBB",
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own mapping of its internal master scale to rating buckets, which no circular states"
+        },
+        {
+          "id": "EC-17",
+          "path": "/internal_grade_to_bucket/BB",
+          "unit": "CODE",
+          "seeded": "BB",
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own mapping of its internal master scale to rating buckets, which no circular states"
+        },
+        {
+          "id": "EC-18",
+          "path": "/internal_grade_to_bucket/B",
+          "unit": "CODE",
+          "seeded": "B_AND_BELOW",
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own mapping of its internal master scale to rating buckets, which no circular states"
+        },
+        {
+          "id": "EC-19",
+          "path": "/internal_grade_to_bucket/CCC",
+          "unit": "CODE",
+          "seeded": "B_AND_BELOW",
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own mapping of its internal master scale to rating buckets, which no circular states"
+        },
+        {
+          "id": "EC-20",
+          "path": "/internal_grade_to_bucket/CC",
+          "unit": "CODE",
+          "seeded": "B_AND_BELOW",
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own mapping of its internal master scale to rating buckets, which no circular states"
+        },
+        {
+          "id": "EC-21",
+          "path": "/internal_grade_to_bucket/C",
+          "unit": "CODE",
+          "seeded": "B_AND_BELOW",
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own mapping of its internal master scale to rating buckets, which no circular states"
+        },
+        {
+          "id": "EC-22",
+          "path": "/internal_grade_to_bucket/D",
+          "unit": "CODE",
+          "seeded": "B_AND_BELOW",
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own mapping of its internal master scale to rating buckets, which no circular states"
+        }
+      ]
+    },
+    {
+      "type": "RATING_PD_MAP",
+      "seededCode": "rbi_rating_pd_v3",
+      "seededVersion": 1,
+      "scope": "PACK",
+      "status": "BANK_SUPPLIED",
+      "reason": "The bank's own master scale and PD calibration. The pack's values are the bank's own (its credit policy, models, authorities and products); no circular states them, and the bank supplies them in its own version."
+    },
+    {
+      "type": "SCORECARD",
+      "seededCode": "rbi_scorecard_v1",
+      "seededVersion": 1,
+      "scope": "PACK",
+      "status": "BANK_SUPPLIED",
+      "reason": "The bank's own rating model. The pack's values are the bank's own (its credit policy, models, authorities and products); no circular states them, and the bank supplies them in its own version."
+    },
+    {
+      "type": "LGD_MAP",
+      "seededCode": "rbi_lgd_foundation",
+      "seededVersion": 1,
+      "scope": "PACK",
+      "status": "BANK_SUPPLIED",
+      "reason": "The bank's own LGD calibration. The pack's values are the bank's own (its credit policy, models, authorities and products); no circular states them, and the bank supplies them in its own version."
+    },
+    {
+      "type": "PROVISIONING",
+      "seededCode": "ind_as_109_sicr_v2",
+      "seededVersion": 1,
+      "scope": "LEAVES",
+      "entries": [
+        {
+          "id": "PV-01",
+          "path": "/sicr_dpd_stage2",
+          "unit": "DAYS",
+          "seeded": 30,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is.",
+          "heldFor": "NPA_STAGING"
+        },
+        {
+          "id": "PV-02",
+          "path": "/sicr_dpd_stage3",
+          "unit": "DAYS",
+          "seeded": 90,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is.",
+          "heldFor": "NPA_STAGING"
+        },
+        {
+          "id": "PV-03",
+          "path": "/sicr_notch_downgrade_stage2",
+          "unit": "COUNT",
+          "seeded": 3,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is.",
+          "heldFor": "NPA_STAGING"
+        },
+        {
+          "id": "PV-04",
+          "path": "/ecl_macro_overlay",
+          "unit": "RATIO",
+          "seeded": 1.1,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own ECL macro-economic overlay (its model's calibration), which no circular states"
+        },
+        {
+          "id": "PV-05",
+          "path": "/irac_provision_rates/STANDARD",
+          "unit": "RATIO",
+          "seeded": 0.004,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "Retrieved (RBI/2025-26/13 paragraph 5.5.1): the Master Circular states the standard-asset rate per class of advance (by sector); the pack holds one rate for every class. The bank maps its book to the classes."
+        },
+        {
+          "id": "PV-06",
+          "path": "/irac_provision_rates/SUB_STANDARD",
+          "unit": "RATIO",
+          "seeded": 0.15,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "Retrieved (RBI/2025-26/13 paragraph 5.4): the Master Circular states a general sub-standard rate and an additional provision for unsecured exposures; the pack holds one sub-standard rate and cannot express the unsecured addition."
+        },
+        {
+          "id": "PV-07",
+          "path": "/irac_provision_rates/DOUBTFUL",
+          "unit": "RATIO",
+          "seeded": 0.4,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "Retrieved (RBI/2025-26/13 paragraph 5.3): the Master Circular states doubtful provisioning by age band on the secured portion and a separate rate on the unsecured portion (PV-17 to PV-20); a single doubtful rate is not stated."
+        },
+        {
+          "id": "PV-08",
+          "path": "/irac_provision_rates/LOSS",
+          "unit": "RATIO",
+          "seeded": 1.0,
+          "status": "SOURCED_CONFIRMED",
+          "proposed": 1.0,
+          "source": {
+            "kind": "RBI_PUBLICATION",
+            "reference": "RBI/2025-26/13 DOR.STR.REC.9/21.04.048/2025-26",
+            "date": "2025-04-01",
+            "title": "Master Circular - Prudential norms on Income Recognition, Asset Classification and Provisioning pertaining to Advances",
+            "paragraph": "5.2",
+            "url": "https://www.rbi.org.in/Scripts/BS_ViewMasCirculardetails.aspx?id=12822",
+            "retrievedOn": "2026-12-24",
+            "sha256": "564af307c2e9865449dadb978dc51c94f49e2969fa82e12b507271d399982066",
+            "quote": "5.2 Loss assets Loss assets should be written off. If loss assets are permitted to remain in the books for any reason, 100 percent of the outstanding should be provided for.",
+            "quoteFigure": "100 percent",
+            "quoteScale": 1
+          },
+          "reason": "The Master Circular states 100 percent of the outstanding for a loss asset left in the books, the seeded value."
+        },
+        {
+          "id": "PV-09",
+          "path": "/irac_dpd_substandard",
+          "unit": "DAYS",
+          "seeded": 90,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "Retrieved (RBI/2025-26/13 paragraph 2.1.2): the Master Circular states the NPA cut as an overdue period; whether the pack's cut reads it as more-than or at-least is the engine's comparison, not reviewed here. A staging cut: held for NPA_STAGING.",
+          "heldFor": "NPA_STAGING"
+        },
+        {
+          "id": "PV-10",
+          "path": "/irac_dpd_doubtful",
+          "unit": "DAYS",
+          "seeded": 365,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "Retrieved (RBI/2025-26/13 paragraph 4.1.2, the Master Circular quoted for PV-08 and PV-13..20): the circular states the doubtful classification as a period in the substandard category, where the pack holds a DPD count; conditional, not reviewed here. A staging cut: held for NPA_STAGING.",
+          "heldFor": "NPA_STAGING"
+        },
+        {
+          "id": "PV-11",
+          "path": "/reported_provision_policy",
+          "unit": "TEXT",
+          "seeded": "max(ecl,irac)",
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own reporting choice between its ECL and IRAC figures, which no circular states"
+        },
+        {
+          "id": "PV-12",
+          "path": "/sma_enabled",
+          "unit": "CODE",
+          "seeded": 1,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own switch for the SMA sub-classification in the product, which no circular states",
+          "heldFor": "NPA_STAGING"
+        },
+        {
+          "id": "PV-13",
+          "path": "/sma_0_max_dpd",
+          "unit": "DAYS",
+          "seeded": 30,
+          "status": "SOURCED_CONFIRMED",
+          "proposed": 30,
+          "source": {
+            "kind": "RBI_PUBLICATION",
+            "reference": "RBI/2025-26/13 DOR.STR.REC.9/21.04.048/2025-26",
+            "date": "2025-04-01",
+            "title": "Master Circular - Prudential norms on Income Recognition, Asset Classification and Provisioning pertaining to Advances",
+            "paragraph": "8.1",
+            "url": "https://www.rbi.org.in/Scripts/BS_ViewMasCirculardetails.aspx?id=12822",
+            "retrievedOn": "2026-12-24",
+            "sha256": "564af307c2e9865449dadb978dc51c94f49e2969fa82e12b507271d399982066",
+            "quote": "SMA Sub-categories Basis for classification – Principal or interest payment or any other amount wholly or partly overdue between SMA-0 Up to 30 days SMA-1 More than 30 days and up to 60 days- SMA-2 More than 60 days and up to 90 days",
+            "quoteFigure": "Up to 30 days",
+            "quoteScale": 1
+          },
+          "reason": "The Master Circular states SMA-0 up to 30 days overdue, the seeded value. A staging cut: held for NPA_STAGING, never drafted into PROVISIONING.",
+          "heldFor": "NPA_STAGING"
+        },
+        {
+          "id": "PV-14",
+          "path": "/sma_1_max_dpd",
+          "unit": "DAYS",
+          "seeded": 60,
+          "status": "SOURCED_CONFIRMED",
+          "proposed": 60,
+          "source": {
+            "kind": "RBI_PUBLICATION",
+            "reference": "RBI/2025-26/13 DOR.STR.REC.9/21.04.048/2025-26",
+            "date": "2025-04-01",
+            "title": "Master Circular - Prudential norms on Income Recognition, Asset Classification and Provisioning pertaining to Advances",
+            "paragraph": "8.1",
+            "url": "https://www.rbi.org.in/Scripts/BS_ViewMasCirculardetails.aspx?id=12822",
+            "retrievedOn": "2026-12-24",
+            "sha256": "564af307c2e9865449dadb978dc51c94f49e2969fa82e12b507271d399982066",
+            "quote": "SMA Sub-categories Basis for classification – Principal or interest payment or any other amount wholly or partly overdue between SMA-0 Up to 30 days SMA-1 More than 30 days and up to 60 days- SMA-2 More than 60 days and up to 90 days",
+            "quoteFigure": "up to 60 days",
+            "quoteScale": 1
+          },
+          "reason": "The Master Circular states SMA-1 more than 30 and up to 60 days overdue, the seeded value. A staging cut: held for NPA_STAGING.",
+          "heldFor": "NPA_STAGING"
+        },
+        {
+          "id": "PV-15",
+          "path": "/sma_2_max_dpd",
+          "unit": "DAYS",
+          "seeded": 90,
+          "status": "SOURCED_CONFIRMED",
+          "proposed": 90,
+          "source": {
+            "kind": "RBI_PUBLICATION",
+            "reference": "RBI/2025-26/13 DOR.STR.REC.9/21.04.048/2025-26",
+            "date": "2025-04-01",
+            "title": "Master Circular - Prudential norms on Income Recognition, Asset Classification and Provisioning pertaining to Advances",
+            "paragraph": "8.1",
+            "url": "https://www.rbi.org.in/Scripts/BS_ViewMasCirculardetails.aspx?id=12822",
+            "retrievedOn": "2026-12-24",
+            "sha256": "564af307c2e9865449dadb978dc51c94f49e2969fa82e12b507271d399982066",
+            "quote": "SMA Sub-categories Basis for classification – Principal or interest payment or any other amount wholly or partly overdue between SMA-0 Up to 30 days SMA-1 More than 30 days and up to 60 days- SMA-2 More than 60 days and up to 90 days",
+            "quoteFigure": "up to 90 days",
+            "quoteScale": 1
+          },
+          "reason": "The Master Circular states SMA-2 more than 60 and up to 90 days overdue, the seeded value. A staging cut: held for NPA_STAGING.",
+          "heldFor": "NPA_STAGING"
+        },
+        {
+          "id": "PV-16",
+          "path": "/crilc_exposure_threshold",
+          "unit": "AMOUNT_INR",
+          "seeded": 50000000.0,
+          "status": "SOURCED_CONFIRMED",
+          "proposed": 50000000.0,
+          "source": {
+            "kind": "RBI_PUBLICATION",
+            "reference": "RBI/2025-26/13 DOR.STR.REC.9/21.04.048/2025-26",
+            "date": "2025-04-01",
+            "title": "Master Circular - Prudential norms on Income Recognition, Asset Classification and Provisioning pertaining to Advances",
+            "paragraph": "8.5",
+            "url": "https://www.rbi.org.in/Scripts/BS_ViewMasCirculardetails.aspx?id=12822",
+            "retrievedOn": "2026-12-24",
+            "sha256": "564af307c2e9865449dadb978dc51c94f49e2969fa82e12b507271d399982066",
+            "quote": "scheduled commercial banks shall report credit information, including classification of an account as SMA to Central Repository of Information on Large Credits (CRILC), on all borrowers having aggregate exposure 7 of ₹5 crore and above with them.",
+            "quoteFigure": "₹5 crore",
+            "quoteScale": 10000000.0
+          },
+          "reason": "The Master Circular states CRILC reporting for borrowers with aggregate exposure of ₹5 crore and above, the seeded value."
+        },
+        {
+          "id": "PV-17",
+          "path": "/irac_doubtful_age_bands/D1",
+          "unit": "RATIO",
+          "seeded": 0.25,
+          "status": "SOURCED_CONFIRMED",
+          "proposed": 0.25,
+          "source": {
+            "kind": "RBI_PUBLICATION",
+            "reference": "RBI/2025-26/13 DOR.STR.REC.9/21.04.048/2025-26",
+            "date": "2025-04-01",
+            "title": "Master Circular - Prudential norms on Income Recognition, Asset Classification and Provisioning pertaining to Advances",
+            "paragraph": "5.3.2",
+            "url": "https://www.rbi.org.in/Scripts/BS_ViewMasCirculardetails.aspx?id=12822",
+            "retrievedOn": "2026-12-24",
+            "sha256": "564af307c2e9865449dadb978dc51c94f49e2969fa82e12b507271d399982066",
+            "quote": "5.3.2 In regard to the secured portion, provision may be made on the following basis, at the rates ranging from 25 percent to 100 percent of the secured portion depending upon the period for which the asset has remained doubtful: Period for which the advance has remained in ‘doubtful’ category Provisioning requirement (%) Up to one year 25 One to three years 40 More than three years 100",
+            "quoteFigure": "Up to one year 25",
+            "quoteScale": 1
+          },
+          "reason": "The Master Circular's table states 25 (%) on the secured portion of an asset doubtful up to one year, the seeded value."
+        },
+        {
+          "id": "PV-18",
+          "path": "/irac_doubtful_age_bands/D2",
+          "unit": "RATIO",
+          "seeded": 0.4,
+          "status": "SOURCED_CONFIRMED",
+          "proposed": 0.4,
+          "source": {
+            "kind": "RBI_PUBLICATION",
+            "reference": "RBI/2025-26/13 DOR.STR.REC.9/21.04.048/2025-26",
+            "date": "2025-04-01",
+            "title": "Master Circular - Prudential norms on Income Recognition, Asset Classification and Provisioning pertaining to Advances",
+            "paragraph": "5.3.2",
+            "url": "https://www.rbi.org.in/Scripts/BS_ViewMasCirculardetails.aspx?id=12822",
+            "retrievedOn": "2026-12-24",
+            "sha256": "564af307c2e9865449dadb978dc51c94f49e2969fa82e12b507271d399982066",
+            "quote": "5.3.2 In regard to the secured portion, provision may be made on the following basis, at the rates ranging from 25 percent to 100 percent of the secured portion depending upon the period for which the asset has remained doubtful: Period for which the advance has remained in ‘doubtful’ category Provisioning requirement (%) Up to one year 25 One to three years 40 More than three years 100",
+            "quoteFigure": "One to three years 40",
+            "quoteScale": 1
+          },
+          "reason": "The Master Circular's table states 40 (%) on the secured portion of an asset doubtful one to three years, the seeded value."
+        },
+        {
+          "id": "PV-19",
+          "path": "/irac_doubtful_age_bands/D3",
+          "unit": "RATIO",
+          "seeded": 1.0,
+          "status": "SOURCED_CONFIRMED",
+          "proposed": 1.0,
+          "source": {
+            "kind": "RBI_PUBLICATION",
+            "reference": "RBI/2025-26/13 DOR.STR.REC.9/21.04.048/2025-26",
+            "date": "2025-04-01",
+            "title": "Master Circular - Prudential norms on Income Recognition, Asset Classification and Provisioning pertaining to Advances",
+            "paragraph": "5.3.2",
+            "url": "https://www.rbi.org.in/Scripts/BS_ViewMasCirculardetails.aspx?id=12822",
+            "retrievedOn": "2026-12-24",
+            "sha256": "564af307c2e9865449dadb978dc51c94f49e2969fa82e12b507271d399982066",
+            "quote": "5.3.2 In regard to the secured portion, provision may be made on the following basis, at the rates ranging from 25 percent to 100 percent of the secured portion depending upon the period for which the asset has remained doubtful: Period for which the advance has remained in ‘doubtful’ category Provisioning requirement (%) Up to one year 25 One to three years 40 More than three years 100",
+            "quoteFigure": "More than three years 100",
+            "quoteScale": 1
+          },
+          "reason": "The Master Circular's table states 100 (%) on the secured portion of an asset doubtful more than three years, the seeded value."
+        },
+        {
+          "id": "PV-20",
+          "path": "/irac_doubtful_unsecured_rate",
+          "unit": "RATIO",
+          "seeded": 1.0,
+          "status": "SOURCED_CONFIRMED",
+          "proposed": 1.0,
+          "source": {
+            "kind": "RBI_PUBLICATION",
+            "reference": "RBI/2025-26/13 DOR.STR.REC.9/21.04.048/2025-26",
+            "date": "2025-04-01",
+            "title": "Master Circular - Prudential norms on Income Recognition, Asset Classification and Provisioning pertaining to Advances",
+            "paragraph": "5.3.1",
+            "url": "https://www.rbi.org.in/Scripts/BS_ViewMasCirculardetails.aspx?id=12822",
+            "retrievedOn": "2026-12-24",
+            "sha256": "564af307c2e9865449dadb978dc51c94f49e2969fa82e12b507271d399982066",
+            "quote": "5.3.1 100 percent of the extent to which the advance is not covered by the realisable value of the security to which the bank has a valid recourse and the realisable value is estimated on a realistic basis.",
+            "quoteFigure": "100 percent",
+            "quoteScale": 1
+          },
+          "reason": "The Master Circular states 100 percent of the portion not covered by the realisable value of the security, the seeded value."
+        },
+        {
+          "id": "PV-21",
+          "path": "/irac_doubtful_d1_max_dpd",
+          "unit": "DAYS",
+          "seeded": 730,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "Retrieved (RBI/2025-26/13 paragraph 5.3.2, the Master Circular quoted for PV-17..19): the circular states the doubtful age bands as a period in the doubtful category, where the pack holds a DPD count; conditional, not reviewed here. A staging cut: held for NPA_STAGING.",
+          "heldFor": "NPA_STAGING"
+        },
+        {
+          "id": "PV-22",
+          "path": "/irac_doubtful_d2_max_dpd",
+          "unit": "DAYS",
+          "seeded": 1460,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "Retrieved (RBI/2025-26/13 paragraph 5.3.2, the Master Circular quoted for PV-17..19): the circular states the doubtful age bands as a period in the doubtful category, where the pack holds a DPD count; conditional, not reviewed here. A staging cut: held for NPA_STAGING.",
+          "heldFor": "NPA_STAGING"
+        },
+        {
+          "id": "PV-23",
+          "path": "/restructure_npa_hold_months",
+          "unit": "MONTHS",
+          "seeded": 12,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is.",
+          "heldFor": "NPA_STAGING"
+        },
+        {
+          "id": "PV-24",
+          "path": "/restructure_classification_floor",
+          "unit": "CODE",
+          "seeded": "SUB_STANDARD",
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is.",
+          "heldFor": "NPA_STAGING"
+        },
+        {
+          "id": "PV-25",
+          "path": "/drawing_power_enabled",
+          "unit": "CODE",
+          "seeded": 1,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own switch for drawing-power monitoring in the product, which no circular states"
+        },
+        {
+          "id": "PV-26",
+          "path": "/dp_stock_margin_pct",
+          "unit": "RATIO",
+          "seeded": 0.25,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "PV-27",
+          "path": "/dp_debtor_margin_pct",
+          "unit": "RATIO",
+          "seeded": 0.4,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "PV-28",
+          "path": "/dp_debtor_ageing_days",
+          "unit": "DAYS",
+          "seeded": 90,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        }
+      ]
+    },
+    {
+      "type": "NPA_STAGING",
+      "seededCode": "rbi_npa_staging_v1",
+      "seededVersion": 1,
+      "scope": "PACK",
+      "status": "NOT_STATED",
+      "reason": "Its DPD cuts, SICR notch downgrade, SMA switch and cuts, and restructure hold and classification floor mirror the PROVISIONING keys in NpaStagingSchema.FLAT_PROVISIONING_KEYS and are reviewed there (the PROVISIONING entries carrying heldFor NPA_STAGING). eclStaging.stage2Grades, eclStaging.stage3Grades and eclStaging.lifetimePdHorizonYears, irac.lossMinDpd and irac.lossGrades, and restructure.stageFloor and restructure.daysPerMonth have no PROVISIONING twin and are not reviewed."
+    },
+    {
+      "type": "DOA_MATRIX",
+      "seededCode": "rbi_doa_matrix",
+      "seededVersion": 1,
+      "scope": "PACK",
+      "status": "BANK_SUPPLIED",
+      "reason": "Delegation of authority belongs to the bank (plan §7). The pack's values are the bank's own (its credit policy, models, authorities and products); no circular states them, and the bank supplies them in its own version."
+    },
+    {
+      "type": "DOA_MATRIX",
+      "seededCode": "rbi_doa_matrix_v2",
+      "seededVersion": 2,
+      "scope": "PACK",
+      "status": "BANK_SUPPLIED",
+      "reason": "The unsigned governed v2 of the DoA line; delegation of authority belongs to the bank (plan §7). The pack's values are the bank's own (its credit policy, models, authorities and products); no circular states them, and the bank supplies them in its own version."
+    },
+    {
+      "type": "GROUP_GRADE",
+      "seededCode": "rbi_group_grade",
+      "seededVersion": 1,
+      "scope": "PACK",
+      "status": "BANK_SUPPLIED",
+      "reason": "The bank's own group-rating policy. The pack's values are the bank's own (its credit policy, models, authorities and products); no circular states them, and the bank supplies them in its own version."
+    },
+    {
+      "type": "CDD_TIERS",
+      "seededCode": "rbi_kyc_md_tiers",
+      "seededVersion": 1,
+      "scope": "LEAVES",
+      "entries": [
+        {
+          "id": "CD-01",
+          "path": "/default_tier",
+          "unit": "CODE",
+          "seeded": "STANDARD",
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own default CDD tier in its vocabulary, which no circular states"
+        },
+        {
+          "id": "CD-02",
+          "path": "/enhanced_triggers",
+          "unit": "LIST",
+          "seeded": [
+            "PEP",
+            "HIGH_RISK_JURISDICTION",
+            "ADVERSE_MEDIA",
+            "COMPLEX_OWNERSHIP"
+          ],
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "CD-03",
+          "path": "/simplified_eligible",
+          "unit": "LIST",
+          "seeded": [
+            "LISTED_ENTITY",
+            "REGULATED_FI"
+          ],
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "CD-04",
+          "path": "/ubo_threshold_pct",
+          "unit": "PERCENT",
+          "seeded": 10.0,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "Retrieved (Master Direction - Know Your Customer (KYC) Direction, 2016, updated as on August 14, 2025, rbi.org.in BS_ViewMasDirections.aspx?id=11566, the definition of beneficial owner): the threshold is stated per entity type (a company, a partnership, an unincorporated association or body of individuals), not as one value; the pack holds one value for every entity type."
+        },
+        {
+          "id": "CD-05",
+          "path": "/rekyc_months/ENHANCED",
+          "unit": "MONTHS",
+          "seeded": 12,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "Retrieved (KYC Master Direction, updated as on August 14, 2025, periodic updation): the interval is stated per customer risk category (high, medium, low), not per CDD tier; mapping a tier to a risk category is the bank's."
+        },
+        {
+          "id": "CD-06",
+          "path": "/rekyc_months/STANDARD",
+          "unit": "MONTHS",
+          "seeded": 24,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "Retrieved (KYC Master Direction, updated as on August 14, 2025, periodic updation): the interval is stated per customer risk category (high, medium, low), not per CDD tier; mapping a tier to a risk category is the bank's."
+        },
+        {
+          "id": "CD-07",
+          "path": "/rekyc_months/SIMPLIFIED",
+          "unit": "MONTHS",
+          "seeded": 36,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "Retrieved (KYC Master Direction, updated as on August 14, 2025, periodic updation): the interval is stated per customer risk category (high, medium, low), not per CDD tier; mapping a tier to a risk category is the bank's."
+        }
+      ]
+    },
+    {
+      "type": "EXPOSURE_LIMITS",
+      "seededCode": "rbi_large_exposure_framework",
+      "seededVersion": 1,
+      "scope": "LEAVES",
+      "entries": [
+        {
+          "id": "EL-01",
+          "path": "/single_name_pct_capital",
+          "unit": "RATIO",
+          "seeded": 0.15,
+          "status": "SOURCED_CHANGE",
+          "proposed": 0.2,
+          "source": {
+            "kind": "RBI_PUBLICATION",
+            "reference": "RBI/2018-19/196 DBR.No.BP.BC.43/21.01.003/2018-19",
+            "date": "2019-06-03",
+            "title": "Large Exposures Framework",
+            "paragraph": "5.1",
+            "url": "https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id=11573",
+            "retrievedOn": "2026-12-24",
+            "sha256": "602e3231e58df5e1d24d719273f323c343ace886d2fbf284d19f91e9c615c714",
+            "quote": "5.1 Single Counterparty: The sum of all the exposure values of a bank to a single counterparty must not be higher than 20 percent of the bank’s available eligible capital base at all times. In exceptional cases, Board of banks may allow an additional 5 percent exposure of the bank’s available eligible capital base.",
+            "quoteFigure": "20 percent",
+            "quoteScale": 1
+          },
+          "reason": "The circular states 20 percent for a single counterparty; the seeded v1 holds 0.15. The circular's figure is a ceiling (\"must not be higher than\"), not a required setting; a bank may hold a lower limit. Its base is the eligible capital base, as the circular's paragraph 5.3 defines it (Tier 1 capital as per the last audited balance sheet, plus Tier 1 infused after that date on the conditions the paragraph sets; paragraph 5.3 is not among the recorded quotes, and --verify-sources checks its defining sentence on the same page); the pack reads the limit against its BANK_SUPPLIED capital_base. The revision is correct only when capital_base holds the eligible capital base (EL-05 / CL-01); the same capital_base is read by every limit the pack states against it. The Board's additional 5 percent in exceptional cases is not expressed by the pack."
+        },
+        {
+          "id": "EL-02",
+          "path": "/connected_group_pct_capital",
+          "unit": "RATIO",
+          "seeded": 0.25,
+          "status": "SOURCED_CONFIRMED",
+          "proposed": 0.25,
+          "source": {
+            "kind": "RBI_PUBLICATION",
+            "reference": "RBI/2018-19/196 DBR.No.BP.BC.43/21.01.003/2018-19",
+            "date": "2019-06-03",
+            "title": "Large Exposures Framework",
+            "paragraph": "5.2",
+            "url": "https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id=11573",
+            "retrievedOn": "2026-12-24",
+            "sha256": "602e3231e58df5e1d24d719273f323c343ace886d2fbf284d19f91e9c615c714",
+            "quote": "5.2 Groups of Connected Counterparties: The sum of all the exposure values of a bank to a group of connected counterparties (as defined in paragraph 6 of this circular) must not be higher than 25 percent of the bank’s available eligible capital base at all times.",
+            "quoteFigure": "25 percent",
+            "quoteScale": 1
+          },
+          "reason": "The circular states 25 percent for a group of connected counterparties, the seeded value. The circular's figure is a ceiling (\"must not be higher than\"), not a required setting; a bank may hold a lower limit. Its base is the eligible capital base, as the circular's paragraph 5.3 defines it (Tier 1 capital as per the last audited balance sheet, plus Tier 1 infused after that date on the conditions the paragraph sets; paragraph 5.3 is not among the recorded quotes, and --verify-sources checks its defining sentence on the same page); the pack reads the limit against its BANK_SUPPLIED capital_base. The revision is correct only when capital_base holds the eligible capital base (EL-05 / CL-01); the same capital_base is read by every limit the pack states against it."
+        },
+        {
+          "id": "EL-03",
+          "path": "/sector_cap_pct_portfolio",
+          "unit": "RATIO",
+          "seeded": 0.2,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "EL-04",
+          "path": "/geography_cap_pct_portfolio",
+          "unit": "RATIO",
+          "seeded": 0.3,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "EL-05",
+          "path": "/capital_base",
+          "unit": "AMOUNT_INR",
+          "seeded": 50000000000.0,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's eligible capital base for the Large Exposures Framework limits (Tier 1 capital, as EL-01 cites the circular's paragraph 5.3), a figure about the bank which no circular states; not Tier 1 plus Tier 2. RulePackSeeder's javadoc describes the seeded figure otherwise; the bank states its own figure here"
+        },
+        {
+          "id": "EL-06",
+          "path": "/portfolio_base",
+          "unit": "AMOUNT_INR",
+          "seeded": 500000000000.0,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "a figure about the bank itself (its capital funds / its total credit exposure as at its last reporting date), which no circular states"
+        },
+        {
+          "id": "EL-07",
+          "path": "/unsecured_pct_capital",
+          "unit": "RATIO",
+          "seeded": 0.05,
+          "status": "NOT_STATED",
+          "proposed": null,
+          "source": null,
+          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is."
+        },
+        {
+          "id": "EL-08",
+          "path": "/home_country",
+          "unit": "CODE",
+          "seeded": "IN",
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own home country, which no circular states"
+        },
+        {
+          "id": "EL-09",
+          "path": "/breach_escalation/SINGLE_NAME",
+          "unit": "CODE",
+          "seeded": "BOARD_COMMITTEE",
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own DoA authority names (plan §7), which no circular states"
+        },
+        {
+          "id": "EL-10",
+          "path": "/breach_escalation/GROUP",
+          "unit": "CODE",
+          "seeded": "BOARD_COMMITTEE",
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own DoA authority names (plan §7), which no circular states"
+        },
+        {
+          "id": "EL-11",
+          "path": "/breach_escalation/SECTOR",
+          "unit": "CODE",
+          "seeded": "CREDIT_COMMITTEE",
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own DoA authority names (plan §7), which no circular states"
+        },
+        {
+          "id": "EL-12",
+          "path": "/breach_escalation/GEOGRAPHY",
+          "unit": "CODE",
+          "seeded": "CREDIT_COMMITTEE",
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own DoA authority names (plan §7), which no circular states"
+        },
+        {
+          "id": "EL-13",
+          "path": "/breach_escalation/UNSECURED",
+          "unit": "CODE",
+          "seeded": "CREDIT_COMMITTEE",
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own DoA authority names (plan §7), which no circular states"
+        }
+      ]
+    },
+    {
+      "type": "CONCENTRATION_LIMITS",
+      "seededCode": "rbi_concentration_limits",
+      "seededVersion": 1,
+      "scope": "LEAVES",
+      "entries": [
+        {
+          "id": "CL-01",
+          "path": "/capital_base",
+          "unit": "AMOUNT_INR",
+          "seeded": 50000000000.0,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's eligible capital base for the Large Exposures Framework limits (Tier 1 capital, as EL-01 cites the circular's paragraph 5.3), a figure about the bank which no circular states; not Tier 1 plus Tier 2. RulePackSeeder's javadoc describes the seeded figure otherwise; the bank states its own figure here"
+        },
+        {
+          "id": "CL-02",
+          "path": "/watch_pct",
+          "unit": "RATIO",
+          "seeded": 0.8,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-03",
+          "path": "/warning_pct",
+          "unit": "RATIO",
+          "seeded": 0.9,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-04",
+          "path": "/capital_buffer_pct",
+          "unit": "RATIO",
+          "seeded": 0.1,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-05",
+          "path": "/dimensions/SINGLE_NAME/basis",
+          "unit": "CODE",
+          "seeded": "CAPITAL",
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-06",
+          "path": "/dimensions/SINGLE_NAME/limitPct",
+          "unit": "RATIO",
+          "seeded": 0.15,
+          "status": "SOURCED_CHANGE",
+          "proposed": 0.2,
+          "source": {
+            "kind": "RBI_PUBLICATION",
+            "reference": "RBI/2018-19/196 DBR.No.BP.BC.43/21.01.003/2018-19",
+            "date": "2019-06-03",
+            "title": "Large Exposures Framework",
+            "paragraph": "5.1",
+            "url": "https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id=11573",
+            "retrievedOn": "2026-12-24",
+            "sha256": "602e3231e58df5e1d24d719273f323c343ace886d2fbf284d19f91e9c615c714",
+            "quote": "5.1 Single Counterparty: The sum of all the exposure values of a bank to a single counterparty must not be higher than 20 percent of the bank’s available eligible capital base at all times. In exceptional cases, Board of banks may allow an additional 5 percent exposure of the bank’s available eligible capital base.",
+            "quoteFigure": "20 percent",
+            "quoteScale": 1
+          },
+          "reason": "The twin of EL-01 (RulePackSeeder keeps the two views equal): the circular states 20 percent; the seeded v1 holds 0.15. The circular's figure is a ceiling (\"must not be higher than\"), not a required setting; a bank may hold a lower limit. Its base is the eligible capital base, as the circular's paragraph 5.3 defines it (Tier 1 capital as per the last audited balance sheet, plus Tier 1 infused after that date on the conditions the paragraph sets; paragraph 5.3 is not among the recorded quotes, and --verify-sources checks its defining sentence on the same page); the pack reads the limit against its BANK_SUPPLIED capital_base. The revision is correct only when capital_base holds the eligible capital base (EL-05 / CL-01); the same capital_base is read by every limit the pack states against it. The Board's additional 5 percent in exceptional cases is not expressed by the pack."
+        },
+        {
+          "id": "CL-07",
+          "path": "/dimensions/GROUP/basis",
+          "unit": "CODE",
+          "seeded": "CAPITAL",
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-08",
+          "path": "/dimensions/GROUP/limitPct",
+          "unit": "RATIO",
+          "seeded": 0.25,
+          "status": "SOURCED_CONFIRMED",
+          "proposed": 0.25,
+          "source": {
+            "kind": "RBI_PUBLICATION",
+            "reference": "RBI/2018-19/196 DBR.No.BP.BC.43/21.01.003/2018-19",
+            "date": "2019-06-03",
+            "title": "Large Exposures Framework",
+            "paragraph": "5.2",
+            "url": "https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id=11573",
+            "retrievedOn": "2026-12-24",
+            "sha256": "602e3231e58df5e1d24d719273f323c343ace886d2fbf284d19f91e9c615c714",
+            "quote": "5.2 Groups of Connected Counterparties: The sum of all the exposure values of a bank to a group of connected counterparties (as defined in paragraph 6 of this circular) must not be higher than 25 percent of the bank’s available eligible capital base at all times.",
+            "quoteFigure": "25 percent",
+            "quoteScale": 1
+          },
+          "reason": "The twin of EL-02: the circular states 25 percent, the seeded value. The circular's figure is a ceiling (\"must not be higher than\"), not a required setting; a bank may hold a lower limit. Its base is the eligible capital base, as the circular's paragraph 5.3 defines it (Tier 1 capital as per the last audited balance sheet, plus Tier 1 infused after that date on the conditions the paragraph sets; paragraph 5.3 is not among the recorded quotes, and --verify-sources checks its defining sentence on the same page). The revision is correct only when capital_base holds the eligible capital base (EL-05 / CL-01); the same capital_base is read by every limit the pack states against it."
+        },
+        {
+          "id": "CL-09",
+          "path": "/dimensions/SECTOR/basis",
+          "unit": "CODE",
+          "seeded": "PORTFOLIO",
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-10",
+          "path": "/dimensions/SECTOR/limitPct",
+          "unit": "RATIO",
+          "seeded": 0.2,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-11",
+          "path": "/dimensions/GEOGRAPHY/basis",
+          "unit": "CODE",
+          "seeded": "PORTFOLIO",
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-12",
+          "path": "/dimensions/GEOGRAPHY/limitPct",
+          "unit": "RATIO",
+          "seeded": 0.4,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-13",
+          "path": "/dimensions/INSTRUMENT/basis",
+          "unit": "CODE",
+          "seeded": "PORTFOLIO",
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-14",
+          "path": "/dimensions/INSTRUMENT/limitPct",
+          "unit": "RATIO",
+          "seeded": 0.5,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-15",
+          "path": "/dimensions/DURATION_BUCKET/basis",
+          "unit": "CODE",
+          "seeded": "PORTFOLIO",
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-16",
+          "path": "/dimensions/DURATION_BUCKET/limitPct",
+          "unit": "RATIO",
+          "seeded": 0.45,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-17",
+          "path": "/dimensions/RATING/basis",
+          "unit": "CODE",
+          "seeded": "PORTFOLIO",
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-18",
+          "path": "/dimensions/RATING/limitPct",
+          "unit": "RATIO",
+          "seeded": 0.35,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-19",
+          "path": "/dimensions/CURRENCY/basis",
+          "unit": "CODE",
+          "seeded": "PORTFOLIO",
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-20",
+          "path": "/dimensions/CURRENCY/limitPct",
+          "unit": "RATIO",
+          "seeded": 0.6,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-21",
+          "path": "/dimensions/SECTOR_x_GEOGRAPHY/basis",
+          "unit": "CODE",
+          "seeded": "PORTFOLIO",
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-22",
+          "path": "/dimensions/SECTOR_x_GEOGRAPHY/limitPct",
+          "unit": "RATIO",
+          "seeded": 0.15,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-23",
+          "path": "/dimensions/RATING_x_SECTOR/basis",
+          "unit": "CODE",
+          "seeded": "PORTFOLIO",
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-24",
+          "path": "/dimensions/RATING_x_SECTOR/limitPct",
+          "unit": "RATIO",
+          "seeded": 0.12,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-25",
+          "path": "/correlations/INFRASTRUCTURE/CONSTRUCTION",
+          "unit": "RATIO",
+          "seeded": 0.8,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-26",
+          "path": "/correlations/INFRASTRUCTURE/STEEL",
+          "unit": "RATIO",
+          "seeded": 0.7,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-27",
+          "path": "/correlations/INFRASTRUCTURE/POWER",
+          "unit": "RATIO",
+          "seeded": 0.65,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-28",
+          "path": "/correlations/INFRASTRUCTURE/REAL_ESTATE",
+          "unit": "RATIO",
+          "seeded": 0.55,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-29",
+          "path": "/correlations/INFRASTRUCTURE/MANUFACTURING",
+          "unit": "RATIO",
+          "seeded": 0.45,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-30",
+          "path": "/correlations/INFRASTRUCTURE/LOGISTICS",
+          "unit": "RATIO",
+          "seeded": 0.4,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-31",
+          "path": "/correlations/INFRASTRUCTURE/RETAIL",
+          "unit": "RATIO",
+          "seeded": 0.2,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-32",
+          "path": "/correlations/INFRASTRUCTURE/TRADE",
+          "unit": "RATIO",
+          "seeded": 0.2,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-33",
+          "path": "/correlations/REAL_ESTATE/CONSTRUCTION",
+          "unit": "RATIO",
+          "seeded": 0.85,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-34",
+          "path": "/correlations/REAL_ESTATE/STEEL",
+          "unit": "RATIO",
+          "seeded": 0.6,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-35",
+          "path": "/correlations/REAL_ESTATE/INFRASTRUCTURE",
+          "unit": "RATIO",
+          "seeded": 0.55,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-36",
+          "path": "/correlations/REAL_ESTATE/MANUFACTURING",
+          "unit": "RATIO",
+          "seeded": 0.35,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-37",
+          "path": "/correlations/REAL_ESTATE/RETAIL",
+          "unit": "RATIO",
+          "seeded": 0.3,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-38",
+          "path": "/correlations/REAL_ESTATE/POWER",
+          "unit": "RATIO",
+          "seeded": 0.3,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-39",
+          "path": "/correlations/REAL_ESTATE/LOGISTICS",
+          "unit": "RATIO",
+          "seeded": 0.25,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-40",
+          "path": "/correlations/REAL_ESTATE/TRADE",
+          "unit": "RATIO",
+          "seeded": 0.2,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-41",
+          "path": "/correlations/MANUFACTURING/STEEL",
+          "unit": "RATIO",
+          "seeded": 0.65,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-42",
+          "path": "/correlations/MANUFACTURING/LOGISTICS",
+          "unit": "RATIO",
+          "seeded": 0.55,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-43",
+          "path": "/correlations/MANUFACTURING/TRADE",
+          "unit": "RATIO",
+          "seeded": 0.5,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-44",
+          "path": "/correlations/MANUFACTURING/INFRASTRUCTURE",
+          "unit": "RATIO",
+          "seeded": 0.45,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-45",
+          "path": "/correlations/MANUFACTURING/CONSTRUCTION",
+          "unit": "RATIO",
+          "seeded": 0.4,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-46",
+          "path": "/correlations/MANUFACTURING/RETAIL",
+          "unit": "RATIO",
+          "seeded": 0.4,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-47",
+          "path": "/correlations/MANUFACTURING/POWER",
+          "unit": "RATIO",
+          "seeded": 0.35,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-48",
+          "path": "/correlations/MANUFACTURING/REAL_ESTATE",
+          "unit": "RATIO",
+          "seeded": 0.35,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-49",
+          "path": "/correlations/RETAIL/TRADE",
+          "unit": "RATIO",
+          "seeded": 0.75,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-50",
+          "path": "/correlations/RETAIL/LOGISTICS",
+          "unit": "RATIO",
+          "seeded": 0.6,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-51",
+          "path": "/correlations/RETAIL/MANUFACTURING",
+          "unit": "RATIO",
+          "seeded": 0.4,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-52",
+          "path": "/correlations/RETAIL/REAL_ESTATE",
+          "unit": "RATIO",
+          "seeded": 0.3,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-53",
+          "path": "/correlations/RETAIL/INFRASTRUCTURE",
+          "unit": "RATIO",
+          "seeded": 0.2,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-54",
+          "path": "/correlations/TRADE/RETAIL",
+          "unit": "RATIO",
+          "seeded": 0.75,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-55",
+          "path": "/correlations/TRADE/LOGISTICS",
+          "unit": "RATIO",
+          "seeded": 0.65,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-56",
+          "path": "/correlations/TRADE/MANUFACTURING",
+          "unit": "RATIO",
+          "seeded": 0.5,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-57",
+          "path": "/correlations/TRADE/INFRASTRUCTURE",
+          "unit": "RATIO",
+          "seeded": 0.2,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-58",
+          "path": "/correlations/LOGISTICS/TRADE",
+          "unit": "RATIO",
+          "seeded": 0.65,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-59",
+          "path": "/correlations/LOGISTICS/RETAIL",
+          "unit": "RATIO",
+          "seeded": 0.6,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-60",
+          "path": "/correlations/LOGISTICS/MANUFACTURING",
+          "unit": "RATIO",
+          "seeded": 0.55,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-61",
+          "path": "/correlations/LOGISTICS/INFRASTRUCTURE",
+          "unit": "RATIO",
+          "seeded": 0.4,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-62",
+          "path": "/correlations/STEEL/INFRASTRUCTURE",
+          "unit": "RATIO",
+          "seeded": 0.7,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-63",
+          "path": "/correlations/STEEL/MANUFACTURING",
+          "unit": "RATIO",
+          "seeded": 0.65,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-64",
+          "path": "/correlations/STEEL/CONSTRUCTION",
+          "unit": "RATIO",
+          "seeded": 0.65,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-65",
+          "path": "/correlations/STEEL/REAL_ESTATE",
+          "unit": "RATIO",
+          "seeded": 0.6,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-66",
+          "path": "/correlations/STEEL/POWER",
+          "unit": "RATIO",
+          "seeded": 0.45,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-67",
+          "path": "/correlations/CONSTRUCTION/REAL_ESTATE",
+          "unit": "RATIO",
+          "seeded": 0.85,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-68",
+          "path": "/correlations/CONSTRUCTION/INFRASTRUCTURE",
+          "unit": "RATIO",
+          "seeded": 0.8,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-69",
+          "path": "/correlations/CONSTRUCTION/STEEL",
+          "unit": "RATIO",
+          "seeded": 0.65,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-70",
+          "path": "/correlations/CONSTRUCTION/MANUFACTURING",
+          "unit": "RATIO",
+          "seeded": 0.4,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-71",
+          "path": "/correlations/CONSTRUCTION/POWER",
+          "unit": "RATIO",
+          "seeded": 0.4,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-72",
+          "path": "/correlations/POWER/INFRASTRUCTURE",
+          "unit": "RATIO",
+          "seeded": 0.65,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-73",
+          "path": "/correlations/POWER/STEEL",
+          "unit": "RATIO",
+          "seeded": 0.45,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-74",
+          "path": "/correlations/POWER/CONSTRUCTION",
+          "unit": "RATIO",
+          "seeded": 0.4,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-75",
+          "path": "/correlations/POWER/MANUFACTURING",
+          "unit": "RATIO",
+          "seeded": 0.35,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        },
+        {
+          "id": "CL-76",
+          "path": "/correlations/POWER/REAL_ESTATE",
+          "unit": "RATIO",
+          "seeded": 0.3,
+          "status": "BANK_SUPPLIED",
+          "proposed": null,
+          "source": null,
+          "reason": "the bank's own concentration appetite and early-warning calibration (its risk appetite, not a regulatory ceiling), which no circular states"
+        }
+      ]
+    },
+    {
+      "type": "PRICING",
+      "seededCode": "rbi_pricing_v1",
+      "seededVersion": 1,
+      "scope": "PACK",
+      "status": "BANK_SUPPLIED",
+      "reason": "The bank's own pricing policy (hurdle, cost of funds, spreads). The pack's values are the bank's own (its credit policy, models, authorities and products); no circular states them, and the bank supplies them in its own version."
+    },
+    {
+      "type": "WORKFLOW_DEFINITION",
+      "seededCode": "workflow_mid_corp_rbi_v1",
+      "seededVersion": 1,
+      "scope": "PACK",
+      "status": "BANK_SUPPLIED",
+      "reason": "The bank's own credit process. The pack's values are the bank's own (its credit policy, models, authorities and products); no circular states them, and the bank supplies them in its own version."
+    },
+    {
+      "type": "WORKFLOW_DEFINITION",
+      "seededCode": "workflow_sme_rbi_v1",
+      "seededVersion": 1,
+      "scope": "PACK",
+      "status": "BANK_SUPPLIED",
+      "reason": "The bank's own credit process. The pack's values are the bank's own (its credit policy, models, authorities and products); no circular states them, and the bank supplies them in its own version."
+    },
+    {
+      "type": "ASSESSMENT_METHOD",
+      "seededCode": "rbi_assessment_methods_illustrative",
+      "seededVersion": 1,
+      "scope": "PACK",
+      "status": "BANK_SUPPLIED",
+      "reason": "The bank's own credit policy supplies the bands, margins and caps (the seed is illustrative). The pack's values are the bank's own (its credit policy, models, authorities and products); no circular states them, and the bank supplies them in its own version."
+    },
+    {
+      "type": "AUTO_DECISION_POLICY",
+      "seededCode": "rbi_auto_decision_sme_illustrative",
+      "seededVersion": 1,
+      "scope": "PACK",
+      "status": "BANK_SUPPLIED",
+      "reason": "The bank's own automated-decision policy (shipped OFF, illustrative). The pack's values are the bank's own (its credit policy, models, authorities and products); no circular states them, and the bank supplies them in its own version."
+    }
+  ],
+  "agencies": [
+    {
+      "id": "AG-01",
+      "kind": "EXTERNAL_DATA_DOMAIN",
+      "code": "MCA",
+      "state": "shipped; its provider STUB_MCA is unapproved and unconnected (baseUrl empty)",
+      "change": "NONE",
+      "status": "NOT_STATED",
+      "reason": "The D3 domain vocabulary as shipped; the licensed provider is the bank's to enter and a second person to approve. No record is added or changed."
+    },
+    {
+      "id": "AG-02",
+      "kind": "EXTERNAL_DATA_DOMAIN",
+      "code": "CIBIL",
+      "state": "shipped; its provider STUB_CIBIL is unapproved and unconnected (baseUrl empty)",
+      "change": "NONE",
+      "status": "NOT_STATED",
+      "reason": "The D3 domain vocabulary as shipped; the licensed provider is the bank's to enter and a second person to approve. No record is added or changed."
+    },
+    {
+      "id": "AG-03",
+      "kind": "EXTERNAL_DATA_DOMAIN",
+      "code": "CRILC",
+      "state": "shipped; its provider STUB_CRILC is unapproved and unconnected (baseUrl empty)",
+      "change": "NONE",
+      "status": "NOT_STATED",
+      "reason": "The D3 domain vocabulary as shipped; the licensed provider is the bank's to enter and a second person to approve. No record is added or changed."
+    },
+    {
+      "id": "AG-04",
+      "kind": "EXTERNAL_DATA_DOMAIN",
+      "code": "GSTN",
+      "state": "shipped; its provider STUB_GSTN is unapproved and unconnected (baseUrl empty)",
+      "change": "NONE",
+      "status": "NOT_STATED",
+      "reason": "The D3 domain vocabulary as shipped; the licensed provider is the bank's to enter and a second person to approve. No record is added or changed."
+    },
+    {
+      "id": "AG-05",
+      "kind": "EXTERNAL_DATA_DOMAIN",
+      "code": "AA",
+      "state": "shipped; its provider STUB_AA is unapproved and unconnected (baseUrl empty)",
+      "change": "NONE",
+      "status": "NOT_STATED",
+      "reason": "The D3 domain vocabulary as shipped; the licensed provider is the bank's to enter and a second person to approve. No record is added or changed."
+    },
+    {
+      "id": "AG-06",
+      "kind": "EXTERNAL_DATA_DOMAIN",
+      "code": "LITIGATION",
+      "state": "shipped; its provider STUB_LITIGATION is unapproved and unconnected (baseUrl empty)",
+      "change": "NONE",
+      "status": "NOT_STATED",
+      "reason": "The D3 domain vocabulary as shipped; the licensed provider is the bank's to enter and a second person to approve. No record is added or changed."
+    },
+    {
+      "id": "AG-07",
+      "kind": "EXTERNAL_DATA_DOMAIN",
+      "code": "RATING",
+      "state": "shipped; its provider STUB_RATING is unapproved and unconnected (baseUrl empty)",
+      "change": "NONE",
+      "status": "NOT_STATED",
+      "reason": "The D3 domain vocabulary as shipped; the licensed provider is the bank's to enter and a second person to approve. No record is added or changed."
+    },
+    {
+      "id": "AG-08",
+      "kind": "EXTERNAL_DATA_DOMAIN",
+      "code": "NEWS",
+      "state": "shipped; its provider STUB_NEWS is unapproved and unconnected (baseUrl empty)",
+      "change": "NONE",
+      "status": "NOT_STATED",
+      "reason": "The D3 domain vocabulary as shipped; the licensed provider is the bank's to enter and a second person to approve. No record is added or changed."
+    },
+    {
+      "id": "AG-09",
+      "kind": "CHARGE_AGENCY",
+      "code": "MCA_ROC",
+      "state": "shipped (IN-RBI): MCA / Registrar of Companies",
+      "change": "NONE",
+      "status": "NOT_STATED",
+      "reason": "The charge-registration agency as shipped; no record is added or changed."
+    },
+    {
+      "id": "AG-10",
+      "kind": "EXTERNAL_RATING_AGENCY",
+      "code": "CRISIL",
+      "state": "NAMED_IN_POLICY_ONLY",
+      "change": "NONE",
+      "status": "NOT_STATED",
+      "reason": "no source states the scale; a record is not added"
+    },
+    {
+      "id": "AG-11",
+      "kind": "EXTERNAL_RATING_AGENCY",
+      "code": "ICRA",
+      "state": "NAMED_IN_POLICY_ONLY",
+      "change": "NONE",
+      "status": "NOT_STATED",
+      "reason": "no source states the scale; a record is not added"
+    }
+  ]
+}

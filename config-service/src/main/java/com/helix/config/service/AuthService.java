@@ -35,13 +35,19 @@ public class AuthService {
     private final long defaultTtlSeconds;
     private final LoginSecurityService loginSecurity;
 
+    private final com.helix.config.security.SessionRegistry sessions;
+    private final com.helix.config.repo.AuthSessionRepository sessionRows;
+
     public AuthService(AppUserRepository users, MasterDataService masters, TokenRevocationService revocations,
-                       LoginSecurityService loginSecurity,
+                       LoginSecurityService loginSecurity, com.helix.config.security.SessionRegistry sessions,
+                       com.helix.config.repo.AuthSessionRepository sessionRows,
                        @Value("${helix.auth.secret:helix-dev-secret-change-me}") String secret,
                        @Value("${helix.auth.issuer:" + SessionToken.DEFAULT_ISSUER + "}") String issuer,
                        @Value("${helix.auth.audience:" + SessionToken.DEFAULT_AUDIENCE + "}") String audience,
                        @Value("${helix.auth.token-ttl-seconds:28800}") long defaultTtlSeconds) {
         this.users = users;
+        this.sessions = sessions;
+        this.sessionRows = sessionRows;
         this.loginSecurity = loginSecurity;
         this.masters = masters;
         this.revocations = revocations;
@@ -52,8 +58,18 @@ public class AuthService {
     }
 
     public record LoginResult(String token, String actor, String displayName,
-                              long expiresInSeconds, List<String> roles) {
+                              long expiresInSeconds, List<String> roles,
+                              // U4 lane d: present (true) only while the login's initial credential must be changed;
+                              // absent from every other answer, so a seeded login's answer keeps exactly its keys.
+                              @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                              Boolean passwordChangeRequired) {
+        public LoginResult(String token, String actor, String displayName, long expiresInSeconds, List<String> roles) {
+            this(token, actor, displayName, expiresInSeconds, roles, null);
+        }
     }
+
+    /** U4 lane d: the life of a session signed in on an initial credential (it must be changed first). */
+    public static final long FIRST_SESSION_SECONDS = 900;
 
     /** {@link #login(String, String, Long, ClientOrigin)} with no recorded origin (in-process callers). */
     public LoginResult login(String username, String password, Long ttlSecondsOverride) {
@@ -79,8 +95,14 @@ public class AuthService {
         // A client may ask for a SHORTER session, never a longer one than the cap (review SEC-07: a revocation row and
         // the gateway's cache entry live as long as the token's exp; Theme R: the governed cap).
         long ttl = loginSecurity.sessionSeconds(ttlSecondsOverride, defaultTtlSeconds);
+        // U4 lane d: a session on an initial credential is short; the person sets their own password in it.
+        boolean changeRequired = u.isPasswordChangeRequired();
+        if (changeRequired) ttl = Math.min(ttl, FIRST_SESSION_SECONDS);
         String token = AuthToken.mint(secret, u.getActorKey(), ttl, issuer, audience);
-        return new LoginResult(token, u.getActorKey(), u.getDisplayName(), ttl, rolesFor(u.getActorKey()));
+        // U4 lane d: registered (fail closed, the disabled row re-read under the login lock) before it is handed out.
+        sessions.register(token, u.getUsername(), com.helix.config.security.SessionRegistry.LOGIN);
+        return new LoginResult(token, u.getActorKey(), u.getDisplayName(), ttl, rolesFor(u.getActorKey()),
+                changeRequired ? Boolean.TRUE : null);
     }
 
     /**
@@ -102,8 +124,64 @@ public class AuthService {
         long ttl = Math.min(remaining, loginSecurity.sessionSeconds(null, defaultTtlSeconds));
         String fresh = SessionToken.mint(secret, c.subject(), ttl, issuer, audience,
                 SessionToken.Extra.steppedUp(System.currentTimeMillis()));
+        // U4 lane d: the fresh token is registered before the old one is signed out and before it is handed out.
+        sessions.register(fresh, u.getUsername(), com.helix.config.security.SessionRegistry.STEP_UP);
         revocations.revoke(token, "system.config-service");
-        return new LoginResult(fresh, c.subject(), u.getDisplayName(), ttl, rolesFor(c.subject()));
+        return new LoginResult(fresh, c.subject(), u.getDisplayName(), ttl, rolesFor(c.subject()),
+                u.isPasswordChangeRequired() ? Boolean.TRUE : null);
+    }
+
+    /** U4 lane d: the shortest password a person may set. */
+    public static final int MIN_PASSWORD_LENGTH = 12;
+
+    /**
+     * U4 lane d: the signed-in person replaces their own password (the initial credential a joiner was given, or any
+     * other). The bearer is the session's own token (an API client's is 403); its subject must have exactly one
+     * built-in login. The new password is checked first (400, one sentence each, nothing counted), then the current
+     * one through {@link LoginSecurityService#attempt} with event {@code PASSWORD_CHANGE} (a wrong one is 401 and counts
+     * toward the lockout). On success the hash is replaced and the change-required flag and expiry are cleared (a
+     * {@code PASSWORD_CHANGED} sign-in event and a HUMAN audit event, neither carrying a password); the answer is a
+     * fresh, registered session under the normal cap, and the presented token and every other registered session of
+     * the person are revoked.
+     */
+    public LoginResult changePassword(String token, String currentPassword, String newPassword, ClientOrigin origin) {
+        SessionToken.Claims c = AuthToken.verify(secret, token, issuer, audience)
+                .orElseThrow(() -> ApiException.unauthorized("Invalid or expired token"));
+        if (revocations.isRevoked(c.tokenId())) throw ApiException.unauthorized("Token revoked: the session was signed out");
+        if (c.isClient()) throw ApiException.forbiddenAutonomy("An API client's token cannot change a password: it is a person's act");
+        List<AppUser> rows = users.findByActorKeyIgnoreCase(c.subject());
+        if (rows.size() != 1) {
+            throw ApiException.unauthorized(rows.isEmpty() ? "No built-in sign-in for '" + c.subject() + "'"
+                    : "More than one built-in sign-in is held for '" + c.subject() + "'; an access administrator must resolve it");
+        }
+        AppUser u = rows.get(0);
+        String current = currentPassword == null ? "" : currentPassword;
+        String next = newPassword == null ? "" : newPassword;
+        if (current.isEmpty()) throw ApiException.badRequest("currentPassword is required");
+        if (next.length() < MIN_PASSWORD_LENGTH) {
+            throw ApiException.badRequest("The new password must be at least " + MIN_PASSWORD_LENGTH + " characters long.");
+        }
+        if (next.length() > 200) throw ApiException.badRequest("The new password must be at most 200 characters long.");
+        if (next.equals(current)) throw ApiException.badRequest("The new password must differ from the current one.");
+        String lower = next.toLowerCase(java.util.Locale.ROOT);
+        if (lower.contains(u.getUsername().toLowerCase(java.util.Locale.ROOT))
+                || lower.contains(u.getActorKey().toLowerCase(java.util.Locale.ROOT))) {
+            throw ApiException.badRequest("The new password must not contain your username.");
+        }
+        if (next.equals(com.helix.config.seed.UserSeeder.DEMO_PASSWORD)) {
+            throw ApiException.badRequest("The new password must not be the shared demonstration password.");
+        }
+        LoginSecurityService.Attempt a = loginSecurity.attempt(u.getUsername(), current, origin, "PASSWORD_CHANGE");
+        if (!a.ok()) throw ApiException.unauthorized(LoginSecurityService.REFUSAL);
+        String hash = PasswordHasher.hash(next);
+        AppUser changed = loginSecurity.replacePassword(u.getUsername(), hash, origin);
+        long ttl = loginSecurity.sessionSeconds(null, defaultTtlSeconds);
+        String fresh = AuthToken.mint(secret, changed.getActorKey(), ttl, issuer, audience);
+        sessions.register(fresh, changed.getUsername(), com.helix.config.security.SessionRegistry.PASSWORD_CHANGE);
+        String freshJti = SessionToken.check(secret, fresh, issuer, audience).claims().tokenId();
+        revocations.revoke(token, "system.config-service");
+        sessions.endAllExcept(changed.getUsername(), changed.getActorKey(), freshJti, "PASSWORD_CHANGED");
+        return new LoginResult(fresh, changed.getActorKey(), changed.getDisplayName(), ttl, rolesFor(changed.getActorKey()));
     }
 
     /** Echoes the verified token's claims plus the live role resolution for the subject. */

@@ -73,6 +73,7 @@ public class OpportunityService {
     private final PersonGate persons;
     private final AuditService audit;
     private final TransactionTemplate tx;
+    private final GstnValueChain gstn;
 
     public OpportunityService(IntelReadClient reads, UpstreamClient upstream, ClientPlanningTemplateRepository cpts,
                               OpportunityActionRepository actions, ValueChainLeadRepository leads, ActorDirectory roles,
@@ -86,6 +87,7 @@ public class OpportunityService {
         this.persons = persons;
         this.audit = audit;
         this.tx = new TransactionTemplate(txm);
+        this.gstn = new GstnValueChain(reads);
     }
 
     // ------------------------------------------------------------------ the policy
@@ -114,6 +116,25 @@ public class OpportunityService {
             Object l = payload.get("valueChainLeads");
             Object r = l instanceof Map<?, ?> m ? m.get("approverRole") : null;
             return r == null ? BOOK_OVERSIGHT_ROLE : String.valueOf(r);
+        }
+
+        /** U3 lane c: the lead sources the policy states, or null when it states none (the two pre-U3 sources). */
+        @SuppressWarnings("unchecked")
+        List<String> statedSources() {
+            Object l = payload.get("valueChainLeads");
+            Object s = l instanceof Map<?, ?> m ? m.get("sources") : null;
+            return s instanceof List<?> list ? list.stream().map(String::valueOf).toList() : null;
+        }
+
+        List<String> leadSources() {
+            List<String> s = statedSources();
+            return s == null ? OpportunityScoringPolicy.DEFAULT_LEAD_SOURCES : s;
+        }
+
+        @SuppressWarnings("unchecked")
+        Double gstnMinSharePct() {
+            Object l = payload.get("valueChainLeads");
+            return OpportunityScoringPolicy.number(l instanceof Map<?, ?> m ? m.get("gstnMinSharePct") : null);
         }
 
         public Map<String, Object> view() {
@@ -242,6 +263,7 @@ public class OpportunityService {
         ClientPlanningTemplate cpt = latestCpt(ref);
         factors.add(crossSell(cpt, ref, policy));
         factors.add(walletShare(cpt, ref, policy));
+        if (!policy.factor(OpportunityScoringPolicy.PROPENSITY).isEmpty()) factors.add(propensity(ref, policy));
         factors.add(conductEws(ref, watch, policy));
         double total = 0;
         for (Map<String, Object> f : factors) total += (Double) f.get("contribution");
@@ -482,6 +504,26 @@ public class OpportunityService {
                 facts, null, suggestion);
     }
 
+    /**
+     * U5 lane f: the optional PROPENSITY factor, only while the policy names it. One origination read and one query
+     * of decision's own opportunity actions, outside any transaction (as every read of {@code score}); no suggestion,
+     * and {@code actionable: false} — it is never an opportunity type ({@link #TYPES} is unchanged).
+     */
+    private Map<String, Object> propensity(String ref, Policy policy) {
+        Map<String, Object> cfg = policy.factor(OpportunityScoringPolicy.PROPENSITY);
+        Map<?, ?> comps = cfg.get("components") instanceof Map<?, ?> m ? m : Map.of();
+        Read apps = comps.containsKey(OpportunityScoringPolicy.REPEAT_BORROWING)
+                ? reads.get(Upstream.ORIGINATION, "/api/applications/by-counterparty/{r}", ref) : null;
+        List<OpportunityAction> rows = comps.containsKey(OpportunityScoringPolicy.APPROACH_RESPONSE)
+                ? actions.findByCounterpartyRefOrderByIdDesc(ref) : List.of();
+        OpportunityPropensity.Result r = OpportunityPropensity.evaluate(cfg, apps, rows, Instant.now());
+        Map<String, Object> f = factor(OpportunityScoringPolicy.PROPENSITY, r.label(),
+                policy.num(OpportunityScoringPolicy.PROPENSITY, "weight", 0), false, r.signal(), r.status(), r.source(),
+                r.facts(), r.reason(), null);
+        f.put("actionable", false);
+        return f;
+    }
+
     // ------------------------------------------------------------------ acting on an opportunity
 
     public record ActRequest(String counterpartyRef, String opportunityType, String action, String reason) {
@@ -679,15 +721,30 @@ public class OpportunityService {
     public record LeadRequest(String sourceCounterpartyRef, String leadName, String relation, String note) {
     }
 
-    /** The names a counterparty's value-chain data states, by relation, with where each is stated. */
-    private Map<String, Map<String, String>> valueChainNames(JsonNode cp) {
+    /**
+     * The names a counterparty's value-chain data states, by relation, with where each is stated — from the sources the
+     * policy lists (U3 lane c: {@code valueChainLeads.sources}; none stated = the borrower profile and supply-chain
+     * programmes, as before). A GSTN source that did not READ is added to {@code sourceStates} with its reason, when given;
+     * when the policy states its sources, so is a borrower profile or programme read that failed (round 2, c-vc-1) — with
+     * no sources stated nothing is added, so that answer is byte-identical.
+     */
+    private Map<String, Map<String, String>> valueChainNames(JsonNode cp, Policy policy, Set<String> knownGstins,
+                                                             List<Map<String, Object>> sourceStates) {
         Map<String, Map<String, String>> out = new LinkedHashMap<>();
         out.put("CUSTOMER", new LinkedHashMap<>());
         out.put("SUPPLIER", new LinkedHashMap<>());
         long id = cp.path("id").asLong();
         String ref = MemoryText.text(cp, "reference");
-        Read prof = reads.get(Upstream.COUNTERPARTY, "/api/counterparties/{id}/profile", id);
-        if (prof.ok()) {
+        List<String> sources = policy.leadSources();
+        Read prof = sources.contains(OpportunityScoringPolicy.BORROWER_PROFILE)
+                ? reads.get(Upstream.COUNTERPARTY, "/api/counterparties/{id}/profile", id) : null;
+        boolean stated = policy.statedSources() != null && sourceStates != null;
+        if (stated && prof != null && !prof.ok()) {
+            sourceStates.add(notRead(ref, OpportunityScoringPolicy.BORROWER_PROFILE,
+                    (prof.notFound() ? "the borrower profile was not found: " : "the borrower profile could not be read: ")
+                            + prof.reason(), !prof.notFound()));
+        }
+        if (prof != null && prof.ok()) {
             for (JsonNode n : prof.body().path("profile").path("keyCustomers")) {
                 if (!n.asText().isBlank()) out.get("CUSTOMER").putIfAbsent(n.asText().strip(), "key customer in the borrower profile ("
                         + prof.source() + ")");
@@ -697,21 +754,57 @@ public class OpportunityService {
                         + prof.source() + ")");
             }
         }
-        Read progs = reads.get(Upstream.ORIGINATION, "/api/scf/programs?anchorRef={r}", ref);
-        if (progs.ok() && progs.body().isArray()) {
+        Read progs = sources.contains(OpportunityScoringPolicy.SCF_PROGRAMME)
+                ? reads.get(Upstream.ORIGINATION, "/api/scf/programs?anchorRef={r}", ref) : null;
+        if (stated && progs != null && !progs.ok()) {
+            sourceStates.add(notRead(ref, OpportunityScoringPolicy.SCF_PROGRAMME,
+                    (progs.notFound() ? "the supply-chain programmes were not found: " : "the supply-chain programmes could not be read: ")
+                            + progs.reason(), !progs.notFound()));
+        }
+        if (progs != null && progs.ok() && progs.body().isArray()) {
+            List<String> failed = new ArrayList<>();
+            boolean failedUnreadable = false;
+            String failedReason = null;
             for (JsonNode p : progs.body()) {
                 String scfRef = MemoryText.text(p, "scfRef");
                 String rel = "VENDOR".equals(MemoryText.text(p, "programType")) ? "SUPPLIER" : "CUSTOMER";
                 Read view = reads.get(Upstream.ORIGINATION, "/api/scf/programs/{r}", scfRef);
-                if (!view.ok()) continue;
+                if (!view.ok()) {
+                    failed.add(scfRef);
+                    failedUnreadable |= !view.notFound();
+                    if (failedReason == null) failedReason = view.reason();
+                    continue;
+                }
                 for (JsonNode s : view.body().path("spokes")) {
                     String name = MemoryText.text(s, "spokeName");
                     if (name != null && !name.isBlank()) out.get(rel).putIfAbsent(name.strip(), "spoke of supply-chain programme "
                             + scfRef + " (" + view.source() + ")");
                 }
             }
+            if (stated && !failed.isEmpty()) {
+                // one row per counterparty, naming every programme that could not be read
+                sourceStates.add(notRead(ref, OpportunityScoringPolicy.SCF_PROGRAMME, "supply-chain programme(s) "
+                        + String.join(", ", failed) + " could not be read: " + failedReason, failedUnreadable));
+            }
+        }
+        if (sources.contains(OpportunityScoringPolicy.GSTN)) {
+            GstnValueChain.Result g = gstn.names(ref, MemoryText.text(cp, "gstin"), policy.gstnMinSharePct(), knownGstins);
+            for (Map.Entry<String, Map<String, String>> rel : g.names().entrySet()) {
+                for (Map.Entry<String, String> n : rel.getValue().entrySet()) out.get(rel.getKey()).putIfAbsent(n.getKey(), n.getValue());
+            }
+            if (sourceStates != null && !"READ".equals(g.state())) sourceStates.add(g.view(ref));
         }
         return out;
+    }
+
+    private static Map<String, Object> notRead(String ref, String source, String reason, boolean unreadable) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("sourceCounterpartyRef", ref);
+        m.put("source", source);
+        m.put("state", "NOT_STATED");
+        m.put("reason", reason);
+        if (unreadable) m.put("unreadable", true);
+        return m;
     }
 
     public Map<String, Object> leads(String rm, String actorHeader) {
@@ -727,6 +820,7 @@ public class OpportunityService {
             if (k != null) known.add(k);
             if (DecisionMemoryScope.same(target, MemoryText.text(c, "rmId")) && "ACTIVE".equals(MemoryText.text(c, "lifecycleStatus"))) book.add(c);
         }
+        Set<String> knownGstins = GstnValueChain.knownGstins(cps.body());
         List<String> refs = book.stream().map(c -> MemoryText.text(c, "reference")).toList();
         List<Map<String, Object>> existing = new ArrayList<>();
         Set<String> proposedKeys = new java.util.HashSet<>();
@@ -739,10 +833,11 @@ public class OpportunityService {
             }
         }
         List<Map<String, Object>> candidates = new ArrayList<>();
+        List<Map<String, Object>> notRead = new ArrayList<>();
         if (policy.leadsEnabled()) {
             for (JsonNode c : book) {
                 String ref = MemoryText.text(c, "reference");
-                for (Map.Entry<String, Map<String, String>> rel : valueChainNames(c).entrySet()) {
+                for (Map.Entry<String, Map<String, String>> rel : valueChainNames(c, policy, knownGstins, notRead).entrySet()) {
                     for (Map.Entry<String, String> n : rel.getValue().entrySet()) {
                         String k = MemoryText.nameKey(n.getKey());
                         if (k == null || known.contains(k) || proposedKeys.contains(ref + "|" + rel.getKey() + "|" + k)) continue;
@@ -763,8 +858,12 @@ public class OpportunityService {
         out.put("enabled", policy.leadsEnabled());
         out.put("approverRole", policy.approverRole());
         out.put("policySource", policy.source());
+        if (policy.statedSources() != null) out.put("sources", policy.statedSources());
+        if (!notRead.isEmpty()) out.put("sourcesNotRead", notRead);
         out.put("statement", policy.leadsEnabled()
-                ? "Names the value-chain data of your book states that are not yet Helix counterparties. Proposing one asks a "
+                ? "Names the value-chain data of your book states" + (policy.statedSources() == null ? ""
+                : " (sources: " + String.join(", ", policy.statedSources()) + ")")
+                + " that are not yet Helix counterparties. Proposing one asks a "
                 + policy.approverRole() + " (not you) to approve it; the platform contacts no one."
                 : "Value-chain leads are OFF by policy (" + OpportunityScoringPolicy.MASTER_TYPE + ".valueChainLeads.enabled = "
                 + "false): none is suggested or accepted.");
@@ -787,7 +886,8 @@ public class OpportunityService {
         if (req.leadName() == null || req.leadName().isBlank()) throw ApiException.badRequest("leadName is required");
         JsonNode cp = counterpartyOwnedBy(req.sourceCounterpartyRef(), actor);
         String want = MemoryText.nameKey(req.leadName());
-        Map<String, String> names = valueChainNames(cp).get(relation);
+        List<Map<String, Object>> notRead = new ArrayList<>();
+        Map<String, String> names = valueChainNames(cp, policy, Set.of(), notRead).get(relation);
         String evidence = null;
         String stated = null;
         for (Map.Entry<String, String> n : names.entrySet()) {
@@ -796,10 +896,19 @@ public class OpportunityService {
                 stated = n.getKey();
             }
         }
+        if (evidence == null && policy.statedSources() != null) {
+            for (Map<String, Object> nr : notRead) {
+                if (Boolean.TRUE.equals(nr.get("unreadable"))) {
+                    throw new ApiException(HttpStatus.BAD_GATEWAY, "VALUE_CHAIN_SOURCE_UNAVAILABLE: " + nr.get("reason")
+                            + "; the lead cannot be shown to be stated in " + MemoryText.text(cp, "reference") + "'s value-chain data");
+                }
+            }
+        }
         if (evidence == null) {
             throw ApiException.conflict("LEAD_NOT_IN_VALUE_CHAIN: " + MemoryText.text(cp, "reference") + "'s value-chain data "
                     + "names no " + relation.toLowerCase(Locale.ROOT) + " '" + req.leadName().strip() + "'; a lead is proposed "
-                    + "only from what the borrower profile or a supply-chain programme states");
+                    + (policy.statedSources() == null ? "only from what the borrower profile or a supply-chain programme states"
+                    : "only from what the policy's sources (" + String.join(", ", policy.statedSources()) + ") state"));
         }
         String src = MemoryText.text(cp, "reference");
         for (ValueChainLead l : leads.findBySourceCounterpartyRefInOrderByIdDesc(List.of(src))) {

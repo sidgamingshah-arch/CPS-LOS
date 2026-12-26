@@ -18,7 +18,7 @@ import java.time.Instant;
 import java.util.Map;
 
 /**
- * BDB week 3, lane b (H.7) — one indicative quote of the automated decision lane: what the policy in force would say on
+ * Week 3, lane b (H.7) — one indicative quote of the automated decision lane: what the policy in force would say on
  * figures a person ENTERED, before any deal exists. Append-only; never a decision. {@code reference} is
  * {@code "ADQ-" + id}, set in the insert's own transaction from the persisted id.
  */

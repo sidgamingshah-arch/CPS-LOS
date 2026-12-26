@@ -23,10 +23,15 @@ import java.util.stream.Collectors;
  * every write on every service — 403 before any controller runs, whatever that controller's own gate is.
  *
  * <p>A principal is read-only when its name is on {@code helix.reports.read-only-principals} (default
- * {@code powerbi.reader,system.report-reader}; always enforced, no directory read) OR it holds the
+ * {@code powerbi.reader,system.report-reader,system.user-admin}; always enforced, no directory read) OR it holds the
  * {@value #READ_ONLY_ROLE} role in the ACTOR_ROLE directory. A directory that cannot be read skips only the role
  * check (the name list still holds), so an outage never starts refusing ordinary writes. Reads (GET / HEAD /
  * OPTIONS) pass untouched; a read-only principal's reads are gated by the ordinary role checks.</p>
+ *
+ * <p>Batch 3: {@code system.user-admin} (config-service's leaver-readiness reader, which only GETs from workflow and
+ * counterparty; its role-cache push carries no X-Actor) is on the default list by name as well as by its
+ * {@value #READ_ONLY_ROLE} role, so its writes stay refused while the role directory cannot be read and on
+ * config-service, which has no role directory.</p>
  */
 @Configuration
 public class ReadOnlyPrincipalGuard implements WebMvcConfigurer {
@@ -41,7 +46,7 @@ public class ReadOnlyPrincipalGuard implements WebMvcConfigurer {
     private final Set<String> names;
 
     public ReadOnlyPrincipalGuard(ObjectProvider<ActorDirectory> directory,
-                                  @Value("${helix.reports.read-only-principals:powerbi.reader,system.report-reader}")
+                                  @Value("${helix.reports.read-only-principals:powerbi.reader,system.report-reader,system.user-admin}")
                                   String names) {
         this.directory = directory;
         this.names = Arrays.stream(names == null ? new String[0] : names.split(","))

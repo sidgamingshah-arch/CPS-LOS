@@ -375,6 +375,15 @@ try {
     preselected && chosen?.value === "BRANCH" && chosen?.label === "Branch"
       && ["ONLINE", "PARTNER", "API"].every((c) => chosen.options.includes(c)),
     JSON.stringify(chosen) + " " + dlg.slice(0, 200));
+  // U3a integration review docs-8: the governed CHANNEL list holds PORTAL (the bank's own application page), and New
+  // deal never offers it — a person cannot key a deal in as a self-service application.
+  const chCodes = await gw("GET", "/config/api/code-values/CHANNEL", undefined, "rm.user");
+  const chList = (chCodes.data?.values ?? []).map((x) => x.code);
+  check("the CHANNEL code list holds PORTAL (so the filter below is exercised)",
+    chCodes.status === 200 && chList.includes("PORTAL"), `${chCodes.status} ${JSON.stringify(chList)}`);
+  check("New deal offers ONLINE, PARTNER and API but never PORTAL",
+    !!chosen && ["ONLINE", "PARTNER", "API"].every((c) => chosen.options.includes(c)) && !chosen.options.includes("PORTAL"),
+    JSON.stringify(chosen?.options));
   await page.keyboard.press("Escape");
   await until(page, () => !document.querySelector('[role="dialog"]'), undefined, 10000);
   check("no raw JSON on the pipeline", !RAW_JSON.test(await page.locator(".content").innerText()));
@@ -461,6 +470,32 @@ try {
   txt = await page.locator(`[data-channel-intake] tr:has-text("${fx.externalRef}")`).first().innerText();
   check("the row reads ADOPTED by rm.user", /ADOPTED/i.test(txt) && !/AWAITING/i.test(txt) && txt.includes("rm.user"), txt);
   check("no raw JSON on the register", !RAW_JSON.test(await page.locator("[data-channel-intake]").innerText()));
+
+  // U3a integration review docs-8: a PORTAL row says "Self-asserted identity" in Resolved as; another channel's never.
+  // The register read is answered with one extra PORTAL row (a copy of the delivered row), so no portal fixture is needed.
+  const portalExt = `PA-UI-${Date.now() % 1000000}`;
+  await page.route("**/origination/api/intake", async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    const res = await route.fetch();
+    const rows = await res.json().catch(() => null);
+    if (!Array.isArray(rows) || !rows.length) return route.fulfill({ response: res });
+    const base = rows.find((r) => r.externalRef === fx.externalRef) ?? rows[0];
+    return route.fulfill({ response: res, json: [{ ...base, id: -1, channel: "PORTAL", externalRef: portalExt }, ...rows] });
+  });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  const resolvedOf = async (ext) => {
+    const r = await regRow(page, ext);
+    const idx = await page.evaluate(() => [...document.querySelectorAll("[data-channel-intake] table thead th")]
+      .findIndex((th) => /Resolved as/i.test(th.textContent || "")));
+    return idx < 0 ? null : await r.locator("td").nth(idx).innerText();
+  };
+  const portalCell = await resolvedOf(portalExt);
+  check("a PORTAL row's Resolved as reads Self-asserted identity", /Self-asserted identity/.test(portalCell ?? ""), String(portalCell));
+  const onlineCell = await resolvedOf(fx.externalRef);
+  check("a non-PORTAL row's Resolved as never reads Self-asserted identity",
+    onlineCell != null && !/Self-asserted identity/.test(onlineCell), String(onlineCell));
+  await page.unroute("**/origination/api/intake");
+  await page.reload({ waitUntil: "domcontentloaded" });
 
   console.log("== 4. Counterparty after adoption ==");
   await openCounterparty(page, fx.counterpartyRef, "Promote to obligor");

@@ -123,7 +123,19 @@ public class OriginationController {
                                   @RequestHeader(value = "X-Actor", defaultValue = "rm.user") String actor) {
         // First-line gate: a second/third-line actor (e.g. COMPLIANCE) may not originate a deal.
         roles.requireRecognised(actor, com.helix.common.rbac.ProtectedAction.ORIGINATE);
+        // Org hierarchy I (U1): a stated branch must be an ACTIVE BRANCH-level ORG_UNIT (400; 502 when config is down).
+        branches.requireBranch(req.branchCode());
         return origination.create(req, actor);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.helix.origination.service.ApplicationBranchService branches;
+
+    /** Org hierarchy I (U1): reassign the deal's branch — a person holding org-branch-reassign, with a reason. */
+    @PostMapping("/{ref}/branch")
+    public Map<String, Object> reassignBranch(@PathVariable String ref, @RequestBody(required = false) Map<String, Object> body,
+                                              @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return branches.reassign(ref, body, actor);
     }
 
     @GetMapping
@@ -198,7 +210,14 @@ public class OriginationController {
                                @RequestParam("file") MultipartFile file,
                                @RequestParam(value = "declaredType", required = false) String declaredType,
                                @RequestHeader(value = "X-Actor", defaultValue = "analyst.user") String actor) {
-        return autoExtract(origination.uploadDocumentFile(reference, file, declaredType, actor), actor);
+        // U2c review fix U2C-6: the governed OCR language list is read here, BEFORE the upload's write transaction
+        // (502 when it cannot be read, nothing written), and handed in. Round 3: an unknown deal is its own 404 first
+        // (a read-only lookup), never hidden behind an unreadable list.
+        origination.get(reference);
+        com.helix.origination.service.TextExtractionService.OcrLanguagesRead ocr = file == null || file.isEmpty() ? null
+                : origination.ocrLanguagesBeforeUpload(java.util.List.of(new com.helix.origination.service
+                        .TextExtractionService.FileRef(file.getOriginalFilename(), file.getContentType())));
+        return autoExtract(origination.uploadDocumentFile(reference, file, declaredType, actor, ocr), actor);
     }
 
     @GetMapping("/{reference}/documents")

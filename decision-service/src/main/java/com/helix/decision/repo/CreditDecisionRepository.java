@@ -23,14 +23,14 @@ public interface CreditDecisionRepository extends JpaRepository<CreditDecision, 
             java.util.Collection<String> applicationReferences);
 
     /**
-     * BDB H.4: whether a person has taken over an automated decline of this application — some decision row of it names
+     * H.4: whether a person has taken over an automated decline of this application — some decision row of it names
      * the decline it supersedes (an override's or an appeal's route). A route of such a deal does not run a deciding
      * automated lane again.
      */
     boolean existsByApplicationReferenceAndSupersedesDecisionIdIsNotNull(String applicationReference);
 
     /**
-     * BDB H.4: the first decision row of the application that supersedes {@code decisionId} (an override's or appeal's
+     * H.4: the first decision row of the application that supersedes {@code decisionId} (an override's or appeal's
      * route), if any. Narrowed by the application reference, which is indexed ({@code idx_decision_app}) — the
      * {@code supersedes_decision_id} column is not, and the notice gate reads this at every delivery attempt.
      */
@@ -38,14 +38,14 @@ public interface CreditDecisionRepository extends JpaRepository<CreditDecision, 
             String applicationReference, Long decisionId);
 
     /**
-     * BDB week 3 (review b-correctness-1, b-r2-2): every decision row of the application written after {@code id},
+     * Week 3 (review b-correctness-1, b-r2-2): every decision row of the application written after {@code id},
      * oldest first — any later route or decision, whether or not it names {@code id} in {@code supersedesDecisionId} (a
      * re-route of an automated approval to people names nothing). Narrowed by the indexed application reference.
      */
     List<CreditDecision> findByApplicationReferenceAndIdGreaterThanOrderByIdAsc(String applicationReference, Long id);
 
     /**
-     * BDB H.4: whether a routed decision row of the application was written for the override / appeal
+     * H.4: whether a routed decision row of the application was written for the override / appeal
      * {@code autoReversalId} (narrowed by the indexed application reference; {@code auto_reversal_id} is not indexed).
      */
     boolean existsByApplicationReferenceAndAutoReversalId(String applicationReference, Long autoReversalId);

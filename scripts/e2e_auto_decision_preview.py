@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-BDB H.6 — the automated-decision impact preview, and the acknowledgement that gates activation.
+H.6 — the automated-decision impact preview, and the acknowledgement that gates activation.
 
 Asserts, through the gateway on the integrated stack:
   * GET /decision/api/auto-decision/preview?packCode=&version= runs a CANDIDATE AUTO_DECISION_POLICY (an unsigned,
@@ -136,7 +136,7 @@ def run(_provider):
     version = d["version"]
     check("the candidate is inactive", d.get("active") is False, d)
     st, b = draft(dict(policy(), mode="APPROVE_AND_DECLINE"))
-    # BDB week 3: 400 unless the approval rules hold (this payload states no approveCaps / full evidence / AUTO_APPROVE QA).
+    # Week 3: 400 unless the approval rules hold (this payload states no approveCaps / full evidence / AUTO_APPROVE QA).
     check("APPROVE_AND_DECLINE without the approval rules is refused at draft (400)",
           st == 400 and "APPROVE_AND_DECLINE" in msg(b), (st, msg(b)[:200]))
 

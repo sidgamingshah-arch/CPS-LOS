@@ -1,12 +1,13 @@
 {
   "contract": "helix.perf.targets/1",
-  "note": "Theme S2. Response-time targets for scripts/perf_load_suite.py. The class bounds are the BDB RFP's response-time classes as read by the delivery team; which BRD line maps to which endpoint is an open question for the bank, and the endpoint map below is a default. Percentiles are nearest-rank over every successful sample of the class at one load level.",
+  "note": "Theme S2. Response-time targets for scripts/perf_load_suite.py. The class bounds are reference response-time classes read from a bank RFP; which requirement maps to which endpoint is an open question for each bank, and the endpoint map below is a default. Percentiles are nearest-rank over every successful sample of the class at one load level.",
   "classes": {
     "INTERACTIVE_READ": {"boundMs": 2000, "label": "Interactive read"},
     "TRANSACTION_WRITE": {"boundMs": 3000, "label": "Transaction write"},
     "HEAVY_COMPUTE": {"boundMs": 5000, "label": "Heavy compute"}
   },
   "percentiles": [90, 95],
+  "degradation": {"percentile": 95, "maxPeakOverNominal": 2.0, "floorMs": 50, "note": "Theme S F7: per class, peak p95 / max(nominal p95, 50 ms) must stay within 2.0. The bound is a delivery-team default, an open question for the bank."},
   "load": {
     "nominal": {"concurrency": 4, "durationSeconds": 60, "warmupSeconds": 15},
     "peak": {"concurrency": 12, "durationSeconds": 60, "warmupSeconds": 10}
@@ -20,5 +21,22 @@
     {"key": "rate", "class": "HEAVY_COMPUTE", "method": "POST", "path": "/risk/api/risk/{ref}/rate"},
     {"key": "capital", "class": "HEAVY_COMPUTE", "method": "POST", "path": "/risk/api/risk/{ref}/capital"},
     {"key": "pricing", "class": "HEAVY_COMPUTE", "method": "POST", "path": "/risk/api/risk/{ref}/pricing"}
-  ]
+  ],
+  "ai": {
+    "note": "U5 lane c. The AI lane of perf_load_suite.py --ai, opt-in: the private stack on the openai provider pointed at scripts/perf_llm_responder.py. The responder profile is SYNTHETIC (a stated ttft, tokens per second and completion length per capability), not a claim about any model or hardware. Each AI class gates Helix's OVERHEAD (latency minus the modelled call) at the top-level percentiles; the bounds are borrowed from the classic classes and are an open question for the bank.",
+    "responder": {"ttftMs": 300, "tokensPerSecond": 40, "completionTokens": {"default": 120, "commentary": 200, "translation": 40}, "slots": 8, "label": "perf-responder"},
+    "llmTimeoutMs": 20000,
+    "classes": {
+      "AI_DRAFT": {"overheadBoundMs": 3000, "label": "AI draft (an advisory row and its audit per call)"},
+      "AI_COPILOT": {"overheadBoundMs": 5000, "label": "AI copilot (a read fan-out per call)"}
+    },
+    "load": {"nominal": {"concurrency": 2}, "peak": {"concurrency": 6}},
+    "services": ["copilot"],
+    "endpoints": [
+      {"key": "rag", "class": "AI_DRAFT", "method": "POST", "path": "/risk/api/risk/{ref}/rag", "capability": "rag-narrative", "drafted": "llmDrafted", "actor": "risk.analyst"},
+      {"key": "commentary", "class": "AI_DRAFT", "method": "POST", "path": "/decision/api/commentary/applications/{ref}/draft", "capability": "commentary", "drafted": "llmDrafted", "actor": "analyst.user", "body": {"section": "financial_commentary"}},
+      {"key": "translate", "class": "AI_DRAFT", "method": "POST", "path": "/origination/api/doc-intel/translate", "capability": "translation", "drafted": "llmDrafted", "actor": "analyst.user", "body": {"text": "The borrower shall repay the facility on maturity.", "targetLanguage": "fr"}},
+      {"key": "copilot", "class": "AI_COPILOT", "method": "POST", "path": "/copilot/api/copilot/ask", "capability": "copilot", "drafted": "llmDrafted", "actor": "analyst.user", "body": {"question": "What's the rating and PD?", "reference": "{ref}"}}
+    ]
+  }
 }

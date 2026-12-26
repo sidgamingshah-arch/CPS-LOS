@@ -69,7 +69,7 @@ public class DecisionEvidenceClient {
     }
 
     /**
-     * BDB H.4: an override / appeal of an AUTOMATED decline (decision-service {@code GET /api/auto-decision/reversals/{id}}).
+     * H.4: an override / appeal of an AUTOMATED decline (decision-service {@code GET /api/auto-decision/reversals/{id}}).
      * Null when decision-service holds no such reversal (404); any other failure is a 502 and nothing changes.
      */
     public JsonNode reversal(long id) {

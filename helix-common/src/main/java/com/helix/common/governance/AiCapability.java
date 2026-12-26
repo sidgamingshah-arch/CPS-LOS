@@ -59,15 +59,35 @@ public enum AiCapability {
     DOCUMENT_QA("document-qa",
             "Cross-document questions over one deal's documents (E3) — retrieval over every page and table of the "
             + "deal's documents (and their machine translations), the model drafts from the fenced passages, every "
-            + "sentence cited to a document, page and block, else it abstains. Advisory; never changes a figure");
+            + "sentence cited to a document, page and block, else it abstains. Advisory; never changes a figure"),
+    /**
+     * Week U5 (lane d): meaning-based passage ranking for the policy library, the decision memory's questions and the
+     * deal-documents Q&A. The ONLY capability that ships OFF ({@link #defaultEnabled()}): with it off, retrieval is
+     * BM25 byte for byte. It is separate from each feature's drafted-answer capability; neither turns the other on.
+     */
+    RETRIEVAL_EMBEDDING("retrieval-embedding",
+            "Meaning-based (embedding) passage ranking beside BM25 — ranks, never answers", false);
 
     private final String key;
     private final String description;
+    private final boolean defaultEnabled;
 
     AiCapability(String key, String description) {
+        this(key, description, true);
+    }
+
+    AiCapability(String key, String description, boolean defaultEnabled) {
         this.key = key;
         this.description = description;
+        this.defaultEnabled = defaultEnabled;
     }
+
+    /**
+     * The catalogue default: the state read when no AI_GOVERNANCE record governs the capability, or its record states
+     * no readable {@code enabled}, and the state the shipped record is seeded with. True for every capability except
+     * {@link #RETRIEVAL_EMBEDDING}.
+     */
+    public boolean defaultEnabled() { return defaultEnabled; }
 
     /** Stable master {@code recordKey} for this capability. */
     public String key() { return key; }

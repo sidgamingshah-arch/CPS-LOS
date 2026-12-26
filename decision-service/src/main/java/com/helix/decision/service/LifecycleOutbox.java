@@ -210,7 +210,7 @@ public class LifecycleOutbox {
     }
 
     /**
-     * BDB H.4: a person's override / appeal of an AUTOMATED decline committed — workflow evidence only
+     * H.4: a person's override / appeal of an AUTOMATED decline committed — workflow evidence only
      * ({@code AUTO_DECISION_REVERSED}, {@code reversal:<id>}: the engine reopens the lifecycle that decline ended). The
      * application's status is not told: it follows the human decision of record, through its own ROUTED / DECIDED rows.
      */
@@ -229,7 +229,7 @@ public class LifecycleOutbox {
     public static final String REVERSAL_FAILED_ACT = "AUTO_DECISION_REVERSAL_FAILED";
 
     /**
-     * BDB H.4: the WORKFLOW rows of one act of one application that are still PENDING — evidence posts that may yet
+     * H.4: the WORKFLOW rows of one act of one application that are still PENDING — evidence posts that may yet
      * land in workflow-service. A short read-only transaction; never inside the caller's.
      */
     public List<LifecycleOutboxRow> pendingWorkflowRows(String ref, String act) {
@@ -253,7 +253,7 @@ public class LifecycleOutbox {
     }
 
     /**
-     * BDB H.4: one attempt at a PENDING row now, for a caller that serialises the row's immediate deliveries itself (an
+     * H.4: one attempt at a PENDING row now, for a caller that serialises the row's immediate deliveries itself (an
      * override / appeal under the credit-route lock, which every REVERSAL_FAILED delivery of the deal is made under). The
      * claim is the sweep's own — under the row's act and row locks, only a row {@link #claimableNow} — so it never posts
      * beside an attempt in flight, and the answer is marked exactly as the sweep marks it. Returns the row's status

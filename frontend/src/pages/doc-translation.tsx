@@ -14,6 +14,7 @@
  */
 import { useState } from "react";
 import { dealDocuments, docIntel, fmt } from "../api";
+import { HybridNote, withFoundBy } from "./hybrid-retrieval";
 import { useApp } from "../app-context";
 import { CAPABILITY_CONTROLS } from "../screens";
 import {
@@ -244,7 +245,7 @@ export function DealDocumentsQaCard({ reference }: { reference: string }) {
             </Panel>
           ))}
           {(answer.passages ?? []).length > 0 && (
-            <DataTable id={`deal-qa-${reference}`} minimal rows={answer.passages} rowKey={(p: any) => p.marker} columns={[
+            <DataTable id={`deal-qa-${reference}`} minimal rows={answer.passages} rowKey={(p: any) => p.marker} columns={withFoundBy<any>([
               { key: "marker", header: "Passage" },
               { key: "fileName", header: "Document" },
               { key: "page", header: "Page", align: "right" },
@@ -253,8 +254,9 @@ export function DealDocumentsQaCard({ reference }: { reference: string }) {
               { key: "quote", header: "Text", render: (p: any) => <span className="small">{p.translationQuote ? `${p.quote} — machine translation: ${p.translationQuote}` : p.quote}</span>,
                 value: (p: any) => String(p.quote ?? "") },
               { key: "coverage", header: "Coverage", align: "right", render: (p: any) => fmt.pct(p.coverage, 0), value: (p: any) => Number(p.coverage ?? 0) },
-            ]} />
+            ], answer.retrieval?.hybrid)} />
           )}
+          <HybridNote hybrid={answer.retrieval?.hybrid} />
           {(answer.notSearched ?? []).length > 0 && (
             <Notice kind="info" title="Not searched">
               {(answer.notSearched ?? []).map((n: any) => `${n.fileName ?? `document ${n.documentId}`}: ${n.reason}`).join(" · ")}

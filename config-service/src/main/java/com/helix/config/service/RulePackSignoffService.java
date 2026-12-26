@@ -34,11 +34,14 @@ public class RulePackSignoffService {
     private final ObjectMapper json;
     private final LimitFxClient limitFx;
     private final com.helix.config.client.DecisionPreviewClient decisionPreview;
+    private final com.helix.config.client.StagingPreviewClient stagingPreview;
 
     public RulePackSignoffService(ConfigService configService, AutoscoringCalibrationImportService importService,
                                   RiskPreviewClient riskPreview, AutoscoringClient autoscoring, ObjectMapper json,
-                                  LimitFxClient limitFx, com.helix.config.client.DecisionPreviewClient decisionPreview) {
+                                  LimitFxClient limitFx, com.helix.config.client.DecisionPreviewClient decisionPreview,
+                                  com.helix.config.client.StagingPreviewClient stagingPreview) {
         this.decisionPreview = decisionPreview;
+        this.stagingPreview = stagingPreview;
         this.configService = configService;
         this.importService = importService;
         this.riskPreview = riskPreview;
@@ -104,10 +107,12 @@ public class RulePackSignoffService {
         List<ConfigService.Refusal> refusals = configService.previewAckRefusals(pack, actor);
         if (!refusals.isEmpty()) throw refusals.get(0).toException();
 
-        boolean decisionSide = "decision-service".equals(ConfigService.previewSource(pack));
-        String source = decisionSide ? "decision-service" : "risk-service";
-        String body = decisionSide ? decisionPreview.preview(pack.getCode(), pack.getVersion(), actor)
-                : riskPreview.preview(pack.getCode(), pack.getVersion(), actor);
+        String source = ConfigService.previewSource(pack);
+        String body = switch (source) {
+            case "decision-service" -> decisionPreview.preview(pack.getCode(), pack.getVersion(), actor);
+            case "portfolio-service" -> stagingPreview.preview(pack.getCode(), pack.getVersion(), actor);
+            default -> riskPreview.preview(pack.getCode(), pack.getVersion(), actor);
+        };
         Map<String, Object> parsed;
         try {
             parsed = json.readValue(body, new TypeReference<Map<String, Object>>() { });

@@ -1,5 +1,5 @@
 /**
- * Quick decision (BDB H.7) — the INDICATIVE automated-decision quote.
+ * Quick decision (H.7) — the INDICATIVE automated-decision quote.
  *
  * A person who may quote (auto-decision-quote: RM, RM head, credit officer, head of credit) enters a few facts about a
  * prospective deal and reads what the dual-signed AUTO_DECISION_POLICY in force would do with them: INDICATIVE_APPROVE,

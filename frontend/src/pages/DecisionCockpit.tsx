@@ -29,7 +29,7 @@ import {
   humanize, useAsync, useDeal, type AsyncResult,
 } from "../ui";
 import PrecedentsCard from "./PrecedentsCard";
-import { DecisionOutcome, outcomeLabel } from "./DecisionOutcome";
+import { DecisionOutcome, outcomeLabel, decideBody } from "./DecisionOutcome";
 import { decideConsequence } from "./gate-consequence";
 import { DecisionModeChip, RoutingRecord, committeeRow } from "./Committee";
 
@@ -509,8 +509,8 @@ function DecisionBar({ reference, deal, decA, rating, pricing }: {
               ["Recorded as", <span className="ref">{actor}</span>],
             ]} />
           }
-          onDecide={(o) => decision.decide(reference,
-            { outcome: o.outcome, role: d.requiredAuthority, rationale: o.rationale, conditions: o.conditions }, actor)}
+          declineReasonCodes={!committee}
+          onDecide={(o) => decision.decide(reference, decideBody(o, d.requiredAuthority), actor)}
         />
         {committee && sameActor(actor, d.routedBy) && (
           <span className="muted small">Committee members other than the router vote in the <NavLink to="committee">Committee Room</NavLink>.</span>

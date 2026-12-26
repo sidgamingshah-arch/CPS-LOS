@@ -1,5 +1,5 @@
 /**
- * auto_decision_ui.mjs — BDB H.4 / H.6 in a browser, against the running stack (API proof in
+ * auto_decision_ui.mjs — H.4 / H.6 in a browser, against the running stack (API proof in
  * scripts/e2e_auto_decision_override.py and scripts/e2e_auto_decision_preview.py).
  *   1. Deal Workspace of an AUTOMATED decline, as credit.officer: the people's-review card shows Override… open,
  *      Appeal… blocked with the server's reason (only the RM of record); the Override dialog asks for the decision
@@ -8,7 +8,7 @@
  *   2. The same deal as rm.user (the RM of record): Appeal… open, Override… blocked naming the RM rule.
  *   3. Jurisdictions & Rule Packs as model.risk.officer: a DECLINE_ONLY draft shows IMPACT PREVIEW NOT RECORDED and
  *      opens the automated-decision impact preview — DETERMINISTIC · POLICY, the agreement matrix, never an AI badge.
- *   4. BDB week 3: the Deal Workspace of an AUTOMATED approval (made by scripts/_auto_approve_fixture.py): the
+ *   4. Week 3: the Deal Workspace of an AUTOMATED approval (made by scripts/_auto_approve_fixture.py): the
  *      *Automated approval · people's review* card shows DETERMINISTIC · POLICY <code> v<n>, both signers, the
  *      conditions and the QA state, Override… (only DECLINE / approve with conditions — never a plain approve) and
  *      Release applicant notice…, no Appeal…, no AI badge; as rm.user (the RM of record) Override… is blocked.
@@ -150,7 +150,7 @@ const disabled = (page, label) => page.locator(`${CARD} button:has-text("${label
   await shot(page, "05-preview", '[role="dialog"]');
   await page.close();
 }
-// 4. an automated approval (BDB week 3)
+// 4. an automated approval (week 3)
 {
   const { execFileSync } = await import("node:child_process");
   const { fileURLToPath } = await import("node:url");

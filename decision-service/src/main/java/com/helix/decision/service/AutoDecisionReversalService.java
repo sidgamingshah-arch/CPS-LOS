@@ -40,7 +40,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * BDB H.4 — a person reverses an AUTOMATED decline. Three human gates, each refused before anything is written:
+ * H.4 — a person reverses an AUTOMATED decline. Three human gates, each refused before anything is written:
  *
  * <ul>
  *   <li><b>Override</b> ({@code POST /api/decisions/{ref}/auto/override}): a PERSON whose authority is at least the tier
@@ -68,7 +68,7 @@ public class AutoDecisionReversalService {
     public static final String APPEAL = "APPEAL";
     static final Set<String> OVERRIDE_OUTCOMES = Set.of(DecisionOutcome.APPROVE.name(),
             DecisionOutcome.CONDITIONAL_APPROVE.name(), DecisionOutcome.DECLINE.name());
-    /** BDB week 3: an automated APPROVAL is overridden to DECLINE or CONDITIONAL_APPROVE only (APPROVE is 400). */
+    /** Week 3: an automated APPROVAL is overridden to DECLINE or CONDITIONAL_APPROVE only (APPROVE is 400). */
     static final Set<String> APPROVAL_OVERRIDE_OUTCOMES = Set.of(DecisionOutcome.CONDITIONAL_APPROVE.name(),
             DecisionOutcome.DECLINE.name());
     static final int MIN_REASON = 10;
@@ -112,7 +112,7 @@ public class AutoDecisionReversalService {
     @Value("${helix.auto-decision.control.test-fault-enabled:false}")
     private boolean testFaultEnabled;
 
-    /** BDB week 3: an automated approval is overridden only before any CAD case exists for the application. */
+    /** Week 3: an automated approval is overridden only before any CAD case exists for the application. */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.decision.repo.CadCaseRepository cadCases;
 
@@ -550,7 +550,7 @@ public class AutoDecisionReversalService {
         List<CreditDecision> hist = decisions.history(reference);
         CreditDecision latest = hist.stream().findFirst().orElse(null);
         CreditDecision auto = latest != null && isAutomatedDecision(latest) ? latest : null;
-        // BDB week 3: the latest automated decision on the deal even once people superseded it, so the screen keeps
+        // Week 3: the latest automated decision on the deal even once people superseded it, so the screen keeps
         // the review card that matches what the lane decided (an approval's, not a decline's).
         CreditDecision lastAuto = hist.stream().filter(AutoDecisionReversalService::isAutomatedDecision).findFirst()
                 .orElse(null);
@@ -599,7 +599,7 @@ public class AutoDecisionReversalService {
                 && AutoDecisionService.MODE_AUTOMATED.equals(d.getDecisionMode());
     }
 
-    /** BDB week 3: an AUTOMATED, DECIDED APPROVE / CONDITIONAL_APPROVE. */
+    /** Week 3: an AUTOMATED, DECIDED APPROVE / CONDITIONAL_APPROVE. */
     static boolean isAutomatedApproval(CreditDecision d) {
         return d != null && "DECIDED".equals(d.getStatus()) && AutoDecisionService.MODE_AUTOMATED.equals(d.getDecisionMode())
                 && (DecisionOutcome.APPROVE.name().equals(d.getOutcome())
@@ -616,7 +616,7 @@ public class AutoDecisionReversalService {
     }
 
     /**
-     * BDB week 3: the extra gates of an override of an automated APPROVAL — the outcome is DECLINE or
+     * Week 3: the extra gates of an override of an automated APPROVAL — the outcome is DECLINE or
      * CONDITIONAL_APPROVE (APPROVE is 400: it would restate the approval), and no CAD case exists yet for the
      * application (409 AUTO_APPROVAL_IN_CAD: from CAD on the approval is acted on, and people change it by amendment).
      */
@@ -1216,7 +1216,7 @@ public class AutoDecisionReversalService {
         LifecycleNoticeService ns = notices.getIfAvailable();
         if (ns == null) return new DeclineNotice(false, null);
         for (LifecycleNotice n : ns.forSubject(reference)) {
-            // BDB week 3: the decided notice of an automated decline OR approval (one per decision id).
+            // Week 3: the decided notice of an automated decline OR approval (one per decision id).
             if (AutomatedDeclineNoticeGate.HELD_EVENTS.contains(n.getEventType())
                     && ("decision:" + decisionId).equals(n.getDedupeKey())) {
                 return new DeclineNotice(true, n);

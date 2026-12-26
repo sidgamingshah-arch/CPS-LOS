@@ -112,6 +112,16 @@ try {
       return { cls: a?.className ?? "", tag: a?.tagName ?? "", inModal: !!a?.closest(".qc-modal"), inCmdk: !!a?.closest(".cmdk"), text: (a?.textContent ?? "").trim().slice(0, 30) };
     });
     const modals = () => page.locator(".qc-modal").count();
+    // A scrim click or an Escape right after a dialog (or a popup in it) mounts can reach the page before Radix has
+    // registered the new layer: its outside-pointer listener is added in a setTimeout(0) after mount, and the layer
+    // joins the stack in an effect after the ref is set. A click then reads as "the scrim was ignored" and an Escape
+    // goes to the layer underneath, whatever the dialog's rule is. settled() lets two frames and a macrotask pass;
+    // armed() first waits until focus is inside a dialog (its mount effects ran).
+    const settled = () => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 0)))));
+    const armed = async () => {
+      await until(page, () => !!document.activeElement?.closest(".qc-modal"));
+      await settled();
+    };
 
     // open by keyboard
     await page.focus(".open-modal");
@@ -165,6 +175,7 @@ try {
     // a scrim click when idle closes
     await page.click(".open-modal");
     await page.waitForSelector(".qc-modal");
+    await armed();
     await page.mouse.click(8, 8);
     await page.waitForSelector(".qc-modal", { state: "detached", timeout: 3000 });
     R.check("idle: a click on the scrim closes it", (await modals()) === 0);
@@ -174,6 +185,7 @@ try {
     await page.waitForSelector(".qc-modal");
     await page.click(".m-ask");
     await until(page, () => document.querySelectorAll(".qc-modal").length === 2);
+    await armed();
     a = await active();
     await page.keyboard.press("Escape");
     await until(page, () => document.querySelectorAll(".qc-modal").length === 1);
@@ -191,6 +203,7 @@ try {
     await page.waitForSelector(".qc-modal .dp-trigger");
     await page.click(".qc-modal .dp-trigger");
     await page.waitForSelector(".qc-modal .dp-pop");
+    await settled();
     await page.keyboard.press("Escape");
     await page.waitForTimeout(150);
     const dp = await page.evaluate(() => ({ pop: !!document.querySelector(".dp-pop"), modal: !!document.querySelector(".qc-modal") }));
@@ -202,6 +215,7 @@ try {
     // not dismissable
     await page.click(".open-locked");
     await page.waitForSelector(".qc-modal");
+    await armed();   // else the scrim click below could be ignored only because nothing was listening yet
     await page.keyboard.press("Escape");
     await page.mouse.click(8, 8);
     await page.waitForTimeout(150);

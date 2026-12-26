@@ -97,5 +97,20 @@ public enum SourceSystem {
      * is the bank's own system, an intake is an outside channel acting only as a registered API client. An intake creates
      * at most a PROSPECT (never an approved obligor) and an application at INTAKE; it decides nothing.
      */
-    APPLICATION_INTAKE
+    APPLICATION_INTAKE,
+    /**
+     * An e-sign / e-stamp provider (U4 lane b): Helix only PULLS the provider's state of a signing request
+     * (decision-service {@code /api/esign}); the vendor is the governed {@code ESIGN_PROVIDER} record's code and the
+     * key {@code ESIGN/<provider>/<envelopeRef>/<artefact sha256>}. A landing records a NEW signed document; it moves no
+     * figure of record.
+     */
+    ESIGN_PROVIDER,
+    /**
+     * A commodity broker of a Murabaha (Theme T2): the bank's purchase of the commodity it then sells to the customer
+     * on deferred terms. Helix only PULLS the broker's order and its confirmations (decision-service
+     * {@code /api/commodity-murabaha}); the vendor is the governed {@code COMMODITY_BROKER} record's code and the key
+     * {@code COMMODITY/<broker>/<brokerOrderRef>/<confirmation type>}. A confirmation records the bank's ownership; it
+     * moves no figure of record.
+     */
+    COMMODITY_BROKER
 }

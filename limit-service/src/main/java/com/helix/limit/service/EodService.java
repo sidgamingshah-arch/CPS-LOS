@@ -166,7 +166,7 @@ public class EodService {
     @Transactional(readOnly = true)
     public Map<String, Object> fxView() {
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("base", FxService.BASE);
+        out.put("base", FxService.base());
         out.put("rates", fx.currentRates());
         out.put("lastRefreshedAt", fx.lastRefreshedAt().toString());
         out.put("lastRefreshedBy", fx.lastRefreshedBy());
@@ -263,7 +263,7 @@ public class EodService {
             // release_required_for_utilisation was on at build, so this is byte-identical with it off.
             if (!"ACTIVE".equalsIgnoreCase(n.getStatus())
                     && !LimitService.STATUS_SANCTIONED.equalsIgnoreCase(n.getStatus())) continue;
-            if (FxService.BASE.equalsIgnoreCase(n.getCurrency())) continue;
+            if (FxService.base().equalsIgnoreCase(n.getCurrency())) continue;
             double rate = fx.rate(n.getCurrency());
             double newBase = fx.toBase(Money.asDouble(n.getSanctionedAmount()), n.getCurrency());
             double delta = newBase - Money.asDouble(n.getBaseAmount());

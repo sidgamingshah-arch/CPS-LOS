@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-BDB week 3, lane b — the safeguards around automated APPROVALS that the lane b review asked for, end to end through
+Week 3, lane b — the safeguards around automated APPROVALS that the lane b review asked for, end to end through
 the gateway on the integrated stack (one assertion block per finding; each high / medium one fails on the code before
 its fix).
 

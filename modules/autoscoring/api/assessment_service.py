@@ -83,8 +83,13 @@ def persist_run(conn, case_id: str, config, assessments: Mapping[str, Any],
                 offered: Mapping[str, list], mode: str, actor: str, now: str,
                 scope: Optional[str] = None,
                 carry_forward: Optional[Mapping[str, dict]] = None,
-                horizon: Optional[int] = None) -> str:
+                horizon: Optional[int] = None,
+                provider: str = "anthropic") -> str:
     """Write one assessment run. The caller supplies the transaction.
+
+    `provider` is the text each `llm_call` row records. "anthropic" is the
+    legacy text every existing client has always written (the scripted fixture
+    included); only the OpenAI-compatible client names itself.
 
     `horizon` is where the evidence ledger stood when the run began, stored on
     every row it writes. None records NULL, which readers take to mean "no
@@ -115,7 +120,7 @@ def persist_run(conn, case_id: str, config, assessments: Mapping[str, Any],
                     silo_of.get(code), now)
             call_id = new_id("LLM")
             db.insert(conn, "llm_call", {
-                "id": call_id, "case_id": case_id, "provider": "anthropic",
+                "id": call_id, "case_id": case_id, "provider": provider,
                 "model_id": a.llm_model_id,
                 "prompt_template_version": PROMPT_TEMPLATE_VERSION,
                 "prompt_hash": a.llm_prompt_hash or "",
@@ -235,6 +240,17 @@ def _refuse_a_client_that_cannot_answer(client, config,
         "%s."
         % (len(covered), config.model_code, len(wanted),
            ", ".join(sorted(covered)) or "none"))
+
+
+def llm_call_provider(client) -> str:
+    """The `llm_call.provider` text of a run on `client`. A wrapper (the CPS
+    answers flow's _Observed keeps the wrapped client in `_inner`) is followed
+    to the innermost client, whose LLM_CALL_PROVIDER class attribute names it;
+    no existing client has one, so their rows keep the legacy "anthropic"."""
+    inner, seen = client, 0
+    while hasattr(inner, "_inner") and seen < 8:
+        inner, seen = getattr(inner, "_inner"), seen + 1
+    return getattr(inner, "LLM_CALL_PROVIDER", "anthropic")
 
 
 def assess(conn, case_id: str, actor: str, now: str, client=None,
@@ -366,7 +382,8 @@ def assess(conn, case_id: str, actor: str, now: str, client=None,
         run_id = persist_run(conn, case_id, config, assessments, offered,
                              run_mode.value, actor, now,
                              scope=scope, carry_forward=carry,
-                             horizon=horizon)
+                             horizon=horizon,
+                             provider=llm_call_provider(client))
         repo.record_audit(
             conn, case_id, actor, "assessment.ran", "run", run_id,
             after={"mode": run_mode.value,

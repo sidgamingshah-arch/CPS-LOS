@@ -53,6 +53,16 @@ LADDER = ["AAA", "AA", "A", "BBB", "BB", "B", "CCC", "CC", "C", "D"]
 REPORT_ACTOR = "credit.officer"
 
 
+def _at(ts):
+    """A sortable key for an ISO-8601 UTC instant as Java serialises it: a whole second has no fraction ("...:05Z"),
+    which sorts AFTER "...:05.018Z" as a string ('Z' > '.'). Pad the fraction to nine digits; None sorts first."""
+    if not ts:
+        return ""
+    head, _, zone = str(ts).partition("Z")
+    sec, dot, frac = head.partition(".")
+    return f"{sec}.{(frac if dot else '').ljust(9, '0')[:9]}Z{zone}"
+
+
 def call(method, path, body=None, actor="test.user"):
     url = GW + path
     data = json.dumps(body).encode() if body is not None else None
@@ -295,7 +305,7 @@ check("the trail names the obligor", t1.get("counterpartyRef") == cp1["reference
       str(t1.get("counterpartyRef")))
 entries = t1.get("entries", [])
 check("the trail is time-ordered, oldest first",
-      [e["at"] for e in entries] == sorted(e["at"] for e in entries),
+      [_at(e["at"]) for e in entries] == sorted(_at(e["at"]) for e in entries),
       str([e.get("at") for e in entries]))
 
 hist = [e for e in entries if e.get("source") == "RATING_HISTORY"]
@@ -412,7 +422,7 @@ check("every obligor-trail entry names the application it belongs to",
       ot["entries"] and all(e.get("applicationReference") in (d3a, d3b) for e in ot["entries"]),
       str({e.get("applicationReference") for e in ot["entries"]}))
 check("the obligor trail is one time-ordered sequence across the deals",
-      [e["at"] for e in ot["entries"]] == sorted(e["at"] for e in ot["entries"]),
+      [_at(e["at"]) for e in ot["entries"]] == sorted(_at(e["at"]) for e in ot["entries"]),
       str([e.get("at") for e in ot["entries"]]))
 check("entryCount matches the entries returned",
       ot.get("entryCount") == len(ot.get("entries", [])),

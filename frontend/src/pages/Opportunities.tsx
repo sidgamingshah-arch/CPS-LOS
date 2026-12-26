@@ -3,7 +3,8 @@
  *
  * Every obligor the RM owns as RM of record, scored on the governed OPPORTUNITY_SCORING policy: renewal due,
  * utilisation headroom, cross-sell whitespace and wallet share (from the client planning template), less the penalty
- * for open early-warning signals. Each factor shows its weight, signal, contribution and the facts it was read from.
+ * for open early-warning signals, plus the optional PROPENSITY factor when a bank adds it (never an opportunity type:
+ * it carries actionable false). Each factor shows its weight, signal, contribution and the facts it was read from.
  * DETERMINISTIC and ADVISORY: the platform never contacts anyone. The RM records an opportunity TAKEN or DISMISSED
  * with a reason (the server keeps the score as it stood), links the application it converted into (verified against
  * origination), and — only when the policy allows — proposes supplier / customer leads for an RM head's approval.
@@ -16,6 +17,7 @@ import {
   Button, Card, DataTable, DeterministicBadge, EmptyState, Field, GateButton, HumanBadge, KeyValue, NavLink, Notice,
   PageHeader, Panel, RefusalNotice, Stat, StatGrid, StatusChip, Tabs, ValueView, useAction, useAsync, type Col,
 } from "../ui";
+import OpportunityUnitBook from "./OpportunityUnitBook";
 
 const label = (s?: string | null) => (s ? String(s).replace(/_/g, " ").toLowerCase() : "—");
 
@@ -38,7 +40,7 @@ function FactorTable({ factors }: { factors: any[] }) {
 function ObligorPanel({ o, onDone, onClose }: { o: any; onDone: () => void; onClose: () => void }) {
   const { actor } = useApp();
   const { run, busy, refusal } = useAction();
-  const types = (o.factors ?? []).filter((f: any) => !f.penalty).map((f: any) => ({ code: f.factor, label: f.label })).concat([{ code: "GENERAL", label: "General" }]);
+  const types = (o.factors ?? []).filter((f: any) => !f.penalty && f.actionable !== false).map((f: any) => ({ code: f.factor, label: f.label })).concat([{ code: "GENERAL", label: "General" }]);
   const owner = sameActor(actor, o.rmId);
   const reason = `The RM of record (${o.rmId}) or an RM head records what was done with this opportunity`;
   const record = (action: "TAKEN" | "DISMISSED") => run((i) => opportunities.act({
@@ -155,6 +157,9 @@ function LeadsTab({ rm }: { rm?: string }) {
       {d && (
         <>
           <Notice kind={d.enabled ? "info" : "warn"} title={d.enabled ? "Value-chain leads are on" : "Value-chain leads are off"}>{d.statement}</Notice>
+          {(d.sourcesNotRead ?? []).map((n: any) => (
+            <Notice key={`${n.sourceCounterpartyRef}-${n.source}`} kind="warn" title={`${n.source} ${n.unreadable ? "could not be read" : "gives no lead"} for ${n.sourceCounterpartyRef} · ${label(n.state)}`}>{n.reason}</Notice>
+          ))}
           {d.enabled && (
             <Card title={`Names your book's value chain states (${(d.candidates ?? []).length})`} sub="Not yet Helix counterparties. Proposing one asks an RM head (not you) to approve it.">
               <DataTable id="opp-lead-candidates" minimal rows={d.candidates ?? []} rowKey={(c: any, i?: number) => `${c.sourceCounterpartyRef}-${c.leadName}-${i}`}
@@ -218,11 +223,12 @@ export default function Opportunities() {
           </div>
         </Card>
       )}
-      <Tabs tabs={[{ key: "book", label: "Book" }, { key: "actions", label: "Actions & conversions" }, { key: "leads", label: "Value-chain leads" }]}
+      <Tabs tabs={[{ key: "book", label: "Book" }, { key: "actions", label: "Actions & conversions" }, { key: "leads", label: "Value-chain leads" }, { key: "unit", label: "Unit book" }]}
         active={tab} onChange={setTab} />
       {tab === "book" && <BookTab rm={rm} />}
       {tab === "actions" && <ActionsTab rm={rm} />}
       {tab === "leads" && <LeadsTab rm={rm} />}
+      {tab === "unit" && <OpportunityUnitBook />}
     </div>
   );
 }

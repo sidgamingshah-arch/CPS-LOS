@@ -108,7 +108,7 @@ public class CadService {
     private LifecycleOutbox lifecycleOutbox;
 
     /**
-     * BDB week 3 (review b-correctness-3): the credit-route lock, taken around {@link #initiate}'s persist. An override
+     * Week 3 (review b-correctness-3): the credit-route lock, taken around {@link #initiate}'s persist. An override
      * of an automated approval holds it from its "no CAD case yet" check to its route, so a case is either written
      * before that check (the override is then 409 AUTO_APPROVAL_IN_CAD) or after the override's act (and is opened for
      * the decision that act left). Lazy: DecisionService is not a construction-time dependency of this service.
@@ -946,6 +946,14 @@ public class CadService {
     }
 
     /**
+     * Theme T2: an Islamic deal's limits are released only on an APPROVED Sharia verdict and, for a Murabaha facility,
+     * after the commodity was sold to the customer ({@link com.helix.decision.commodity.ShariaMoneyGate}). A
+     * conventional deal is unchanged.
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.decision.commodity.ShariaMoneyGate shariaMoneyGate;
+
+    /**
      * CAD limit release: the checker's act that lets a sanctioned deal's limits be drawn.
      *
      * <h3>It calls limit-service's REAL release</h3>
@@ -1030,6 +1038,7 @@ public class CadService {
             throw ApiException.conflict("MOE security perfection required before limit release — "
                     + "no COMPLETED PerfectionCase for " + c.getApplicationRef());
         }
+        if (shariaMoneyGate != null) shariaMoneyGate.require(c.getApplicationRef(), null, "limit release");
         // The limit-service side FIRST, outside any transaction (see the javadoc). A refusal throws from
         // here, before anything is recorded.
         LimitReleaseOutcome released = releaseLimits(c.getApplicationRef(), actor);

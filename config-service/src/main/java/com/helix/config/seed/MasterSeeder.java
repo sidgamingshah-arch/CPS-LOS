@@ -752,14 +752,15 @@ public class MasterSeeder implements CommandLineRunner {
                 "agencyFeeBps", 10.0, "participationFeeBps", 30.0));
 
         // ---- AI governance master (default record per capability, jurisdiction=null) ----
-        // Default posture: every governed AI capability is ENABLED. A bank can flip an
+        // Default posture: every governed AI capability is ENABLED except the one whose catalogue default is off
+        // (AiCapability.defaultEnabled(): retrieval-embedding, U5 lane d). A bank can flip an
         // individual capability off, or layer a per-jurisdiction override on top of
         // the default. The frontend reads /config/api/governance/ai/resolved to render
         // the surface; each AI service consults AiGovernanceClient.enforce(...) before
         // doing AI work, returning 403 forbiddenAutonomy when disabled.
         for (com.helix.common.governance.AiCapability cap : com.helix.common.governance.AiCapability.values()) {
             seedShipped("AI_GOVERNANCE", cap.key(), null,
-                    map("enabled", true, "description", cap.description()));
+                    map("enabled", cap.defaultEnabled(), "description", cap.description()));
         }
 
         // G7 — RBAC governance posture. Default FAIL-CLOSED (REVIEW-ASSESSMENT (i)#6, P0-2a(1)): on
@@ -1667,6 +1668,7 @@ public class MasterSeeder implements CommandLineRunner {
                 v("NL", "Netherlands"),
                 v("SA", "Saudi Arabia"),
                 v("QA", "Qatar"),
+                v("BH", "Bahrain"),
                 v("MU", "Mauritius"));
         // Specialised deal-structure variants.
         codes("STRUCTURE_TYPE", "Deal structure types",

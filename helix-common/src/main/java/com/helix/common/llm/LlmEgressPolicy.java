@@ -60,8 +60,17 @@ public class LlmEgressPolicy {
      * external data provider of the connector hub (counterparty-service {@code /api/external-data}: MCA, bureau,
      * CRILC, GSTN, Account Aggregator, litigation, ratings, news). A provider is called only when its governed
      * {@code EXTERNAL_DATA_PROVIDER} record approves it AND its exact host is on this channel's list — two keys.
+     * Two more channels follow the same two-key rule: CBS (Theme Q), the core-banking system that receives the
+     * bank's export batches, also an approved, enabled {@code CBS_ENDPOINT}; and BROKER (Theme T2), a commodity
+     * broker of decision-service's commodity-Murabaha adapter, also an approved {@code COMMODITY_BROKER}. FILING
+     * (U4 lane a) is a charge registry (or its relay) of decision-service's charge filing outbox ({@code filing/}),
+     * also an approved, enabled {@code FILING_ENDPOINT}. ESIGN
+     * (U4 lane b) is an e-sign / e-stamp provider of decision-service's {@code esign/} adapter, also an approved,
+     * licensed {@code ESIGN_PROVIDER}. Each has
+     * its own boot list ({@link #bootKey(Channel)}), loopback by default; an approval on one channel never opens
+     * another.
      */
-    public enum Channel { LLM, OCR, SCAN, DATA }
+    public enum Channel { LLM, OCR, SCAN, DATA, CBS, BROKER, FILING, ESIGN }
 
     /** The master type that carries maker-checker approvals. */
     public static final String MASTER_TYPE = "LLM_EGRESS_ALLOWLIST";
@@ -95,17 +104,26 @@ public class LlmEgressPolicy {
             @Value("${helix.llm.egress.ocr-allowed-hosts:${HELIX_OCR_EGRESS_ALLOWED_HOSTS:" + LOOPBACK_DEFAULT + "}}") String ocrHosts,
             @Value("${helix.llm.egress.scan-allowed-hosts:${HELIX_SCAN_EGRESS_ALLOWED_HOSTS:" + LOOPBACK_DEFAULT + "}}") String scanHosts,
             @Value("${helix.llm.egress.data-allowed-hosts:${HELIX_DATA_EGRESS_ALLOWED_HOSTS:" + LOOPBACK_DEFAULT + "}}") String dataHosts,
+            @Value("${helix.llm.egress.cbs-allowed-hosts:${HELIX_CBS_EGRESS_ALLOWED_HOSTS:" + LOOPBACK_DEFAULT + "}}") String cbsHosts,
             @Value("${helix.config-service.base-url:}") String configBaseUrl,
             @Value("${helix.llm.config-cache-ttl-ms:10000}") long ttlMs) {
         boot.put(Channel.LLM, hosts(llmHosts));
         boot.put(Channel.OCR, hosts(ocrHosts));
         boot.put(Channel.SCAN, hosts(scanHosts));
         boot.put(Channel.DATA, hosts(dataHosts));
+        boot.put(Channel.CBS, hosts(cbsHosts));
         this.ttlMs = ttlMs;
         this.client = configBaseUrl == null || configBaseUrl.isBlank()
                 ? null : HelixRestClients.build("common.llm-egress-policy", configBaseUrl.trim());
-        log.info("LLM egress allow-list: LLM={} OCR={} SCAN={} DATA={} masterConsulted={}", boot.get(Channel.LLM),
-                boot.get(Channel.OCR), boot.get(Channel.SCAN), boot.get(Channel.DATA), client != null);
+        log.info("LLM egress allow-list: LLM={} OCR={} SCAN={} DATA={} CBS={} masterConsulted={}", boot.get(Channel.LLM),
+                boot.get(Channel.OCR), boot.get(Channel.SCAN), boot.get(Channel.DATA), boot.get(Channel.CBS),
+                client != null);
+    }
+
+    /** The D3 shape (tools compiled against it): the CBS channel keeps the loopback default. */
+    public LlmEgressPolicy(String llmHosts, String ocrHosts, String scanHosts, String dataHosts,
+                           String configBaseUrl, long ttlMs) {
+        this(llmHosts, ocrHosts, scanHosts, dataHosts, LOOPBACK_DEFAULT, configBaseUrl, ttlMs);
     }
 
     /** The E1 shape (tools compiled against it): the DATA channel keeps the loopback default. */
@@ -128,13 +146,73 @@ public class LlmEgressPolicy {
         return new LlmEgressPolicy(llmHosts, ocrHosts, LOOPBACK_DEFAULT, LOOPBACK_DEFAULT, "", 0L);
     }
 
+    /*
+     * U4 lane b: the ESIGN channel (an e-sign / e-stamp provider of decision-service's esign/ adapter). A policy built
+     * outside Spring keeps the loopback default; under Spring the setter below reads the boot list.
+     */
+    {
+        boot.put(Channel.ESIGN, hosts(LOOPBACK_DEFAULT));
+    }
+
+    /**
+     * The ESIGN channel's boot list ({@code HELIX_ESIGN_EGRESS_ALLOWED_HOSTS}, loopback by default): a provider is
+     * called only when its governed {@code ESIGN_PROVIDER} record approves it AND its exact host is on this channel.
+     */
+    @Autowired
+    void setEsignHosts(@Value("${helix.llm.egress.esign-allowed-hosts:${HELIX_ESIGN_EGRESS_ALLOWED_HOSTS:" + LOOPBACK_DEFAULT + "}}") String esignHosts) {
+        boot.put(Channel.ESIGN, hosts(esignHosts));
+        log.info("LLM egress allow-list: ESIGN={}", boot.get(Channel.ESIGN));
+    }
+
+    /*
+     * Theme T2: the BROKER channel (a commodity broker of decision-service's commodity-Murabaha adapter). A policy
+     * built outside Spring keeps the loopback default; under Spring the setter below reads the boot list.
+     */
+    {
+        boot.put(Channel.BROKER, hosts(LOOPBACK_DEFAULT));
+    }
+
+    /*
+     * U4 lane a: the FILING channel (a charge registry, or the bank's filing relay, of decision-service's charge filing
+     * outbox). A policy built outside Spring keeps the loopback default; under Spring the setter below reads the list.
+     */
+    {
+        boot.put(Channel.FILING, hosts(LOOPBACK_DEFAULT));
+    }
+
+    /**
+     * The FILING channel's boot list ({@code HELIX_FILING_EGRESS_ALLOWED_HOSTS}, loopback by default): a charge filing
+     * is posted only when its governed {@code FILING_ENDPOINT} record is approved and enabled AND its exact host is on
+     * this channel — two keys. An approval on any other channel never opens FILING.
+     */
+    @Autowired
+    void setFilingHosts(@Value("${helix.llm.egress.filing-allowed-hosts:${HELIX_FILING_EGRESS_ALLOWED_HOSTS:" + LOOPBACK_DEFAULT + "}}") String filingHosts) {
+        boot.put(Channel.FILING, hosts(filingHosts));
+        log.info("LLM egress allow-list: FILING={}", boot.get(Channel.FILING));
+    }
+
+    /**
+     * The BROKER channel's boot list ({@code HELIX_BROKER_EGRESS_ALLOWED_HOSTS}, loopback by default): a commodity
+     * broker is called only when its governed {@code COMMODITY_BROKER} record approves it AND its exact host is on
+     * this channel — two keys, as for the DATA channel.
+     */
+    @Autowired
+    void setBrokerHosts(@Value("${helix.llm.egress.broker-allowed-hosts:${HELIX_BROKER_EGRESS_ALLOWED_HOSTS:" + LOOPBACK_DEFAULT + "}}") String brokerHosts) {
+        boot.put(Channel.BROKER, hosts(brokerHosts));
+        log.info("LLM egress allow-list: BROKER={}", boot.get(Channel.BROKER));
+    }
+
     /** The boot property that lists a channel's hosts. */
     public static String bootKey(Channel channel) {
         return switch (channel) {
+            case ESIGN -> "helix.llm.egress.esign-allowed-hosts";
+            case BROKER -> "helix.llm.egress.broker-allowed-hosts";
             case LLM -> "helix.llm.egress.allowed-hosts";
             case OCR -> "helix.llm.egress.ocr-allowed-hosts";
             case SCAN -> "helix.llm.egress.scan-allowed-hosts";
             case DATA -> "helix.llm.egress.data-allowed-hosts";
+            case CBS -> "helix.llm.egress.cbs-allowed-hosts";
+            case FILING -> "helix.llm.egress.filing-allowed-hosts";
         };
     }
 

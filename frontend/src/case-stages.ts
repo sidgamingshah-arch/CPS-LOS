@@ -158,13 +158,16 @@ export const JOURNEY: Readonly<Record<string, JourneyPlace>> = {
   // raroccase: a pre-deal calculator (Pipeline & RM Book → Quick price, plan correction 4): it needs no case.
   scf: "modules", raroccase: "modules", icrcountry: "modules", exposures: "modules", globalcashflow: "modules",
   autodecisionquote: "modules",
+  committeemeetings: "modules",
   mis: "modules", reportbuilder: "modules", ratingtransitions: "modules",
   rarocrollup: "modules", exports: "modules", tatreports: "modules", portfoliodashboard: "modules",
+  dashboarddesigner: "modules",
   rulepacks: "modules", calibrationpreview: "modules", masters: "modules", memotemplates: "modules", borrowerprofilepolicy: "modules",
   modelbuilder: "modules", formulabuilder: "modules", approvalrules: "modules", governance: "modules",
   llmconfig: "modules", llmusage: "modules", integrationhub: "modules", channelintake: "modules", apiusage: "modules", branding: "modules", dataconnectors: "modules", notifications: "modules", audit: "modules",
   dataprotection: "modules", autodecisionmonitor: "modules",
   accessreport: "modules",
+  useradmin: "modules",
   // ---- the shell (external portal, NotFound: never framed)
   portal: "shell", notfound: "shell",
 };

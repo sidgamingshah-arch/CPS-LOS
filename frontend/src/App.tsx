@@ -36,6 +36,7 @@ import { StepUpHost } from "./StepUpDialog";
 import Login from "./pages/Login";
 import RoleDashboard from "./pages/RoleDashboard";
 import Portal from "./pages/Portal";
+import PortalApplication from "./pages/PortalApplication";
 import PostureChip from "./pages/PostureChip";
 import NotificationBell from "./notification-center";
 import { ShellIcon } from "./shell-icons";
@@ -331,6 +332,18 @@ function detectPortalToken(): string | null {
 }
 
 /**
+ * U3a: true when the hash opens the bank's own application page, #/portal/apply (view `portal`, ref `apply`, no
+ * token). The page takes no credential from the URL: its tracking code is drawn in the page and sent only in bodies.
+ */
+function detectPortalApplication(): boolean {
+  try {
+    const h = parseHash(window.location.hash);
+    return h?.view === "portal" && h.ref === "apply" && !h.token
+      && !new URLSearchParams(window.location.search).has("token");
+  } catch { return false; }
+}
+
+/**
  * `alias`: the key the hash named when the view was resolved from it — a workbench alias (#/wb-…) or a retired stage
  * hub (#/stage-…).
  */
@@ -414,19 +427,51 @@ function PortalShell({ token }: { token: string }) {
   );
 }
 
+/**
+ * U3a: the bank's own application page's external shell — no sign-in, no internal identity, no sidebar. Every call
+ * the page makes is anonymous.
+ */
+function PortalApplicationShell() {
+  const [msg, setMsg] = useState<ToastMsg | null>(null);
+  const notify = useCallback((text: string, kind?: NotifyKind) => {
+    const k = toastKind(kind);
+    setMsg({ text, kind: k, err: k === "err" });
+  }, []);
+  const ctx = useMemo<AppCtx>(() => ({
+    actor: "", roles: [], notify, nav: () => {}, aiEnabled: {}, view: "portal", focusSeq: 0,
+    setDeal: () => {}, setCounterparty: () => {}, setFilter: () => {}, consumeFocus: () => {},
+    refreshAi: async () => {}, recentDeals: [], registerDealBar: () => () => {}, dealBarMounted: false,
+  }), [notify]);
+  return (
+    <AppContext.Provider value={ctx}>
+      <div className="portal-external" data-portal-application-shell>
+        <PortalApplication />
+      </div>
+      <ConfirmHost />
+      {/* ui-contract: allow local-toast — the application page's single toast (it has no internal shell) */}
+      <Toast msg={msg} onClose={() => setMsg(null)} />
+    </AppContext.Provider>
+  );
+}
+
+type ShellKind = "portal" | "application" | "internal";
+
 export default function App() {
   const [portalToken] = useState<string | null>(() => detectPortalToken());
-  // A link pasted into an already-open tab switches shells with a reload (the shells never mix).
+  const [shell] = useState<ShellKind>(() => (portalToken ? "portal" : detectPortalApplication() ? "application" : "internal"));
+  // A link pasted into an already-open tab switches shells with a reload (the three shells never mix).
   useEffect(() => {
     const onHash = () => {
       const h = parseHash(window.location.hash);
       const wantsPortal = !!(h?.view === "portal" && h.token) || new URLSearchParams(window.location.search).has("token");
-      if (wantsPortal !== !!portalToken) window.location.reload();
+      const wants: ShellKind = wantsPortal ? "portal" : detectPortalApplication() ? "application" : "internal";
+      if (wants !== shell) window.location.reload();
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
-  }, [portalToken]);
-  if (portalToken) return <PortalShell token={portalToken} />;
+  }, [shell]);
+  if (shell === "portal" && portalToken) return <PortalShell token={portalToken} />;
+  if (shell === "application") return <PortalApplicationShell />;
   return <InternalApp />;
 }
 

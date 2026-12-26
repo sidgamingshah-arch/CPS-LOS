@@ -11,4 +11,7 @@ public interface ShariaReviewRepository extends JpaRepository<ShariaReview, Long
     Optional<ShariaReview> findFirstByApplicationReferenceOrderByRoundNoDesc(String applicationReference);
 
     List<ShariaReview> findByApplicationReferenceOrderByRoundNoAsc(String applicationReference);
+
+    /** Theme T3: the rounds of one facility amendment, latest first. */
+    List<ShariaReview> findByAmendmentIdOrderByRoundNoDesc(Long amendmentId);
 }

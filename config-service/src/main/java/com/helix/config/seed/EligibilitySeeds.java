@@ -6,7 +6,7 @@ import java.util.Map;
 import static com.helix.config.seed.DecisioningSeeder.map;
 
 /**
- * BDB H.1 — one ILLUSTRATIVE SME eligibility policy per jurisdiction (the bank's product policy
+ * H.1 — one ILLUSTRATIVE SME eligibility policy per jurisdiction (the bank's product policy
  * supplies the real criteria), shipped inactive. Validated by helix-common {@code EligibilityPolicySchema}.
  */
 final class EligibilitySeeds {

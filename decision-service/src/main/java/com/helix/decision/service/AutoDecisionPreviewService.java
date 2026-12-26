@@ -42,7 +42,7 @@ import java.util.TreeMap;
 import java.util.function.Supplier;
 
 /**
- * BDB H.6 — the impact preview of a candidate AUTO_DECISION_POLICY version: the candidate pack (read strictly by code +
+ * H.6 — the impact preview of a candidate AUTO_DECISION_POLICY version: the candidate pack (read strictly by code +
  * version) is run over the decision memory's past cases (F2, bank-wide) and the would-be outcome is set against what
  * people decided. READ-ONLY: nothing is written (not even the memory index — its last run is stated).
  *
@@ -178,7 +178,7 @@ public class AutoDecisionPreviewService {
             throw ApiException.badRequest("packCode and version are required");
         }
         Run run = new Run(timeBudget);   // the budget covers the whole run, the pack and memory reads included
-        DecisionMemoryScope.Scope scope = scopes.resolve(actor);   // 400 without X-Actor, 403 with no memory role
+        DecisionMemoryScope.Scope scope = scopes.resolveForBankWideRead(actor);   // 400 without X-Actor, 403 with no memory role
         if (!scope.bankWide()) {
             throw ApiException.forbiddenAutonomy("The impact preview runs over the bank-wide decision memory; '" + actor
                     + "' may read only their own book (decision-memory-bankwide is required). Nothing was read");
@@ -298,7 +298,7 @@ public class AutoDecisionPreviewService {
                 x.put("laterPerformance", performance(d.getApplicationReference(), run));
                 approvalsOfApprovals.add(x);
             } else if (!approved && r.outcome() == AutoDecisionEvaluator.Outcome.AUTO_APPROVE) {
-                // BDB week 3: the deals people DECLINED that the candidate would approve, with the people's reasons.
+                // Week 3: the deals people DECLINED that the candidate would approve, with the people's reasons.
                 Map<String, Object> x = new LinkedHashMap<>(row);
                 x.put("peopleReasonCodes", d.getReasonCodes() == null ? List.of() : d.getReasonCodes());
                 approvalsOfDeclines.add(x);

@@ -205,6 +205,53 @@ public class PortfolioUpstreamClient {
         }
     }
 
+    /**
+     * Theme Q (Q3): how config answered for a jurisdiction's NPA_STAGING pack. Unlike {@link #pack}, the three cases
+     * are told apart: {@code NONE} (a 404: no pack in force), {@code FOUND} (the pack, still to be checked against the
+     * schema by the caller) and {@code UNREADABLE} (any other failure, with its reason).
+     */
+    public record StagingPackRead(String outcome, RulePackDto pack, String reason) {
+    }
+
+    public StagingPackRead stagingPack(String jurisdiction) {
+        try {
+            RulePackDto p = config.get().uri(uri -> uri.path("/api/rulepacks")
+                            .queryParam("jurisdiction", jurisdiction).queryParam("type", "NPA_STAGING").build())
+                    .retrieve().body(RulePackDto.class);
+            if (p == null) return new StagingPackRead("UNREADABLE", null, "config-service answered with no body");
+            return new StagingPackRead("FOUND", p, null);
+        } catch (org.springframework.web.client.HttpClientErrorException.NotFound nf) {
+            return new StagingPackRead("NONE", null, null);
+        } catch (Exception e) {
+            log.warn("config-service unreachable for NPA_STAGING/{}; staging on the PROVISIONING keys ({})",
+                    jurisdiction, UpstreamErrors.reason(e));
+            return new StagingPackRead("UNREADABLE", null, UpstreamErrors.reason(e));
+        }
+    }
+
+    /** Theme Q (Q5): a pack version by code + version, active or not (config's lookup), read STRICTLY. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record PackVersionDto(Long id, String code, String type, String jurisdiction, int version, boolean active,
+                                 Map<String, Object> payload) {
+    }
+
+    public PackVersionDto lookupPackStrict(String code, int version) {
+        try {
+            PackVersionDto p = config.get().uri(uri -> uri.path("/api/rulepacks/lookup")
+                            .queryParam("code", code).queryParam("version", version).build())
+                    .retrieve().body(PackVersionDto.class);
+            if (p == null) throw new ApiException(HttpStatus.BAD_GATEWAY, "config-service answered no pack");
+            return p;
+        } catch (org.springframework.web.client.HttpClientErrorException.NotFound nf) {
+            throw ApiException.notFound("config-service holds no pack " + code + " v" + version);
+        } catch (ApiException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "config-service unavailable for pack " + code + " v"
+                    + version + ": " + UpstreamErrors.reason(e));
+        }
+    }
+
     public CreditInputsDto creditInputs(String reference) {
         try {
             return origination.get().uri("/api/applications/{ref}/credit-inputs", reference)
@@ -240,8 +287,25 @@ public class PortfolioUpstreamClient {
      */
     public RestructureContextDto restructureContext(String reference) {
         try {
+            return restructureFrom(getList("decision", "/api/collections?reference={r}", reference));
+        } catch (Exception e) {
+            log.warn("decision-service restructure context unavailable for {} ({})", reference, e.getMessage());
+            return new RestructureContextDto(false, null);
+        }
+    }
+
+    /**
+     * Theme Q (Q5): the same restructure read, STRICT — an outage throws {@link UpstreamUnavailable} instead of
+     * reading as "not restructured", so a caller that must state its completeness (the Staging Impact Preview) can.
+     */
+    public RestructureContextDto restructureContextStrict(String reference) {
+        return restructureFrom(getListOrThrow("decision", "/api/collections?reference={r}", reference));
+    }
+
+    private static RestructureContextDto restructureFrom(List<Map<String, Object>> cases) {
+        {
             java.time.Instant latest = null;
-            for (Map<String, Object> c : getList("decision", "/api/collections?reference={r}", reference)) {
+            for (Map<String, Object> c : cases) {
                 if (!"RESTRUCTURED".equals(String.valueOf(c.get("status")))) continue;
                 Object ts = c.get("restructuredAt");
                 if (ts == null) continue;
@@ -254,9 +318,6 @@ public class PortfolioUpstreamClient {
                 }
             }
             return new RestructureContextDto(latest != null, latest);
-        } catch (Exception e) {
-            log.warn("decision-service restructure context unavailable for {} ({})", reference, e.getMessage());
-            return new RestructureContextDto(false, null);
         }
     }
 
@@ -394,6 +455,104 @@ public class PortfolioUpstreamClient {
             }
         }
         return out;
+    }
+
+    /**
+     * U3 lane c: the EXTERNAL early-warning triggers, read STRICTLY (unlike {@link #ewsTriggers()}, which answers an empty
+     * map on an outage: from that, "no external trigger is enabled" cannot be told from "config could not be read").
+     * A record is external only when its payload names {@code externalDomain}; it is parsed with the helix-common
+     * {@link com.helix.common.policy.ExternalEwsTrigger} grammar, and one that fails it is HELD with its problems (never
+     * evaluated). A record scoped to a jurisdiction applies to that jurisdiction's exposures only and wins there over a
+     * global record of the same key; a record of another jurisdiction is not read. A record stating
+     * {@code enabled: false} is not read at all.
+     */
+    @SuppressWarnings("unchecked")
+    public ExternalTriggers externalTriggers(String jurisdiction) {
+        List<Map<String, Object>> rows;
+        try {
+            rows = getListOrThrow("config", "/api/masters/{t}", "EWS_TRIGGER");
+        } catch (UpstreamUnavailable e) {
+            return ExternalTriggers.unreadable(e.reason());
+        }
+        Map<String, Map<String, Object>> chosen = new java.util.TreeMap<>();
+        for (Map<String, Object> r : rows) {
+            Object key = r.get("recordKey");
+            if (key == null || !(r.get("payload") instanceof Map<?, ?> raw)) continue;
+            Map<String, Object> p = (Map<String, Object>) raw;
+            if (!com.helix.common.policy.ExternalEwsTrigger.namesDomain(p)) continue;
+            Object rj = r.get("jurisdiction");
+            String jur = rj == null || String.valueOf(rj).isBlank() ? null : String.valueOf(rj).trim();
+            if (jur != null && !jur.equalsIgnoreCase(jurisdiction == null ? "" : jurisdiction.trim())) continue;
+            String k = String.valueOf(key);
+            if (jur == null && chosen.containsKey(k)) continue;   // a jurisdiction's own record wins over the global one
+            chosen.put(k, r);
+        }
+        List<com.helix.common.policy.ExternalEwsTrigger.Trigger> enabled = new java.util.ArrayList<>();
+        List<HeldTrigger> held = new java.util.ArrayList<>();
+        for (Map.Entry<String, Map<String, Object>> e : chosen.entrySet()) {
+            Map<String, Object> p = (Map<String, Object>) e.getValue().get("payload");
+            if (Boolean.FALSE.equals(p.get("enabled"))) continue;   // a disabled trigger is not read
+            var parsed = com.helix.common.policy.ExternalEwsTrigger.parse(e.getKey(), p);
+            if (parsed.held()) {
+                Object d = p.get("externalDomain");
+                held.add(new HeldTrigger(e.getKey(), d == null ? null : String.valueOf(d), parsed.problems()));
+            } else if (parsed.trigger().enabled()) {
+                enabled.add(parsed.trigger());
+            }
+        }
+        return new ExternalTriggers(null, enabled, held);
+    }
+
+    /** A record naming {@code externalDomain} that fails the grammar on read: listed NOT_EVALUATED, never evaluated. */
+    public record HeldTrigger(String key, String domain, List<String> problems) {
+    }
+
+    /**
+     * The external triggers of one scan: the ENABLED ones that parse, the held ones, or {@code unreadableReason} when the
+     * EWS_TRIGGER master could not be read (then nothing else is known).
+     */
+    public record ExternalTriggers(String unreadableReason,
+                                   List<com.helix.common.policy.ExternalEwsTrigger.Trigger> enabled,
+                                   List<HeldTrigger> held) {
+        public static ExternalTriggers unreadable(String reason) {
+            return new ExternalTriggers(reason == null ? "config-service could not be read" : reason, List.of(), List.of());
+        }
+
+        public boolean readable() {
+            return unreadableReason == null;
+        }
+    }
+
+    /**
+     * U3 lane c: the CURRENT landed record of an external data domain for a counterparty, from the hub's facts read
+     * ({@code GET /api/external-data/facts}), unchanged. A 400 (the domain record is not served: unknown, retired, or
+     * skipped on read) or a 404 (no such counterparty) is {@code state: REFUSED} with the upstream's reason — a refusal
+     * is not the hub's "nothing has landed", so the scan carries a prior external signal across it; any other failure
+     * is {@link UpstreamUnavailable} — an outage is never read as "nothing landed".
+     */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> externalFacts(String counterpartyRef, String domain) {
+        try {
+            Map<String, Object> out = counterparty.get().uri(b -> b.path("/api/external-data/facts")
+                            .queryParam("counterpartyRef", counterpartyRef).queryParam("domain", domain).build())
+                    .retrieve().body(Map.class);
+            if (out == null) throw new UpstreamUnavailable("counterparty-service", "it answered nothing", null);
+            return out;
+        } catch (org.springframework.web.client.HttpClientErrorException e) {
+            int st = e.getStatusCode().value();
+            if (st == 400 || st == 404) {
+                Map<String, Object> refused = new java.util.LinkedHashMap<>();
+                refused.put("state", "REFUSED");
+                refused.put("reason", UpstreamErrors.reason("counterparty-service", e));
+                return refused;
+            }
+            throw new UpstreamUnavailable("counterparty-service", UpstreamErrors.reason("counterparty-service", e), e);
+        } catch (UpstreamUnavailable e) {
+            throw e;
+        } catch (Exception e) {
+            log.warn("counterparty-service facts {} {} unavailable ({})", counterpartyRef, domain, e.getMessage());
+            throw new UpstreamUnavailable("counterparty-service", UpstreamErrors.reason("counterparty-service", e), e);
+        }
     }
 
     /**

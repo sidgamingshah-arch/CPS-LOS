@@ -3882,6 +3882,932 @@
      "url": "https://registry.npmjs.org/yallist/-/yallist-3.1.1.tgz"
     }
    ]
+  },
+  {
+   "type": "file",
+   "bom-ref": "file:frontend/src/assets/fonts/dm-sans-latin-400-normal.woff2",
+   "name": "dm-sans-latin-400-normal.woff2",
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "a71e519e44faaa2a518544f31c899590cd80076d09814d015b69e64dd9202128"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "name": "SIL Open Font License 1.1"
+     }
+    }
+   ],
+   "externalReferences": [
+    {
+     "type": "website",
+     "url": "https://github.com/googlefonts/dm-fonts"
+    }
+   ],
+   "properties": [
+    {
+     "name": "family",
+     "value": "DM Sans"
+    },
+    {
+     "name": "weight",
+     "value": "400"
+    },
+    {
+     "name": "style",
+     "value": "normal"
+    },
+    {
+     "name": "subset",
+     "value": "latin"
+    },
+    {
+     "name": "licenceFile",
+     "value": "DM-Sans-OFL.txt"
+    }
+   ]
+  },
+  {
+   "type": "file",
+   "bom-ref": "file:frontend/src/assets/fonts/dm-sans-latin-500-normal.woff2",
+   "name": "dm-sans-latin-500-normal.woff2",
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "720546bd1109304dfb6076e22b74c2afeaca0b38c819d019eccb1a2e91e6f0be"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "name": "SIL Open Font License 1.1"
+     }
+    }
+   ],
+   "externalReferences": [
+    {
+     "type": "website",
+     "url": "https://github.com/googlefonts/dm-fonts"
+    }
+   ],
+   "properties": [
+    {
+     "name": "family",
+     "value": "DM Sans"
+    },
+    {
+     "name": "weight",
+     "value": "500"
+    },
+    {
+     "name": "style",
+     "value": "normal"
+    },
+    {
+     "name": "subset",
+     "value": "latin"
+    },
+    {
+     "name": "licenceFile",
+     "value": "DM-Sans-OFL.txt"
+    }
+   ]
+  },
+  {
+   "type": "file",
+   "bom-ref": "file:frontend/src/assets/fonts/dm-sans-latin-600-normal.woff2",
+   "name": "dm-sans-latin-600-normal.woff2",
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "401231aaa22f79f2c002253b0fd2837df9be02209855d045901cb34bce9c53a5"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "name": "SIL Open Font License 1.1"
+     }
+    }
+   ],
+   "externalReferences": [
+    {
+     "type": "website",
+     "url": "https://github.com/googlefonts/dm-fonts"
+    }
+   ],
+   "properties": [
+    {
+     "name": "family",
+     "value": "DM Sans"
+    },
+    {
+     "name": "weight",
+     "value": "600"
+    },
+    {
+     "name": "style",
+     "value": "normal"
+    },
+    {
+     "name": "subset",
+     "value": "latin"
+    },
+    {
+     "name": "licenceFile",
+     "value": "DM-Sans-OFL.txt"
+    }
+   ]
+  },
+  {
+   "type": "file",
+   "bom-ref": "file:frontend/src/assets/fonts/dm-sans-latin-700-normal.woff2",
+   "name": "dm-sans-latin-700-normal.woff2",
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "52b34c81a087fe1de2aa984d16f3a7e70f502eb5a6c69c51d88ec0741b0aa0c4"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "name": "SIL Open Font License 1.1"
+     }
+    }
+   ],
+   "externalReferences": [
+    {
+     "type": "website",
+     "url": "https://github.com/googlefonts/dm-fonts"
+    }
+   ],
+   "properties": [
+    {
+     "name": "family",
+     "value": "DM Sans"
+    },
+    {
+     "name": "weight",
+     "value": "700"
+    },
+    {
+     "name": "style",
+     "value": "normal"
+    },
+    {
+     "name": "subset",
+     "value": "latin"
+    },
+    {
+     "name": "licenceFile",
+     "value": "DM-Sans-OFL.txt"
+    }
+   ]
+  },
+  {
+   "type": "file",
+   "bom-ref": "file:frontend/src/assets/fonts/dm-sans-latin-ext-400-normal.woff2",
+   "name": "dm-sans-latin-ext-400-normal.woff2",
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "04ba2df29db725811ed30c0f60d03f737542576ecc17d26ba70f5dd97f690303"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "name": "SIL Open Font License 1.1"
+     }
+    }
+   ],
+   "externalReferences": [
+    {
+     "type": "website",
+     "url": "https://github.com/googlefonts/dm-fonts"
+    }
+   ],
+   "properties": [
+    {
+     "name": "family",
+     "value": "DM Sans"
+    },
+    {
+     "name": "weight",
+     "value": "400"
+    },
+    {
+     "name": "style",
+     "value": "normal"
+    },
+    {
+     "name": "subset",
+     "value": "latin-ext"
+    },
+    {
+     "name": "licenceFile",
+     "value": "DM-Sans-OFL.txt"
+    }
+   ]
+  },
+  {
+   "type": "file",
+   "bom-ref": "file:frontend/src/assets/fonts/dm-sans-latin-ext-500-normal.woff2",
+   "name": "dm-sans-latin-ext-500-normal.woff2",
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "23d5b28332f9198e1c92dad23e161243d8554d8dbf8da46687ab6e5a92341241"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "name": "SIL Open Font License 1.1"
+     }
+    }
+   ],
+   "externalReferences": [
+    {
+     "type": "website",
+     "url": "https://github.com/googlefonts/dm-fonts"
+    }
+   ],
+   "properties": [
+    {
+     "name": "family",
+     "value": "DM Sans"
+    },
+    {
+     "name": "weight",
+     "value": "500"
+    },
+    {
+     "name": "style",
+     "value": "normal"
+    },
+    {
+     "name": "subset",
+     "value": "latin-ext"
+    },
+    {
+     "name": "licenceFile",
+     "value": "DM-Sans-OFL.txt"
+    }
+   ]
+  },
+  {
+   "type": "file",
+   "bom-ref": "file:frontend/src/assets/fonts/dm-sans-latin-ext-600-normal.woff2",
+   "name": "dm-sans-latin-ext-600-normal.woff2",
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "3fbcb64bfaa61cf23515cda4b5809eddd8cc6d6c56e9937e1c3d37742eface2f"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "name": "SIL Open Font License 1.1"
+     }
+    }
+   ],
+   "externalReferences": [
+    {
+     "type": "website",
+     "url": "https://github.com/googlefonts/dm-fonts"
+    }
+   ],
+   "properties": [
+    {
+     "name": "family",
+     "value": "DM Sans"
+    },
+    {
+     "name": "weight",
+     "value": "600"
+    },
+    {
+     "name": "style",
+     "value": "normal"
+    },
+    {
+     "name": "subset",
+     "value": "latin-ext"
+    },
+    {
+     "name": "licenceFile",
+     "value": "DM-Sans-OFL.txt"
+    }
+   ]
+  },
+  {
+   "type": "file",
+   "bom-ref": "file:frontend/src/assets/fonts/dm-sans-latin-ext-700-normal.woff2",
+   "name": "dm-sans-latin-ext-700-normal.woff2",
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "5590ea299435f856518cf55e3fc16bbaba56a01c1ead578c320f6282732988c3"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "name": "SIL Open Font License 1.1"
+     }
+    }
+   ],
+   "externalReferences": [
+    {
+     "type": "website",
+     "url": "https://github.com/googlefonts/dm-fonts"
+    }
+   ],
+   "properties": [
+    {
+     "name": "family",
+     "value": "DM Sans"
+    },
+    {
+     "name": "weight",
+     "value": "700"
+    },
+    {
+     "name": "style",
+     "value": "normal"
+    },
+    {
+     "name": "subset",
+     "value": "latin-ext"
+    },
+    {
+     "name": "licenceFile",
+     "value": "DM-Sans-OFL.txt"
+    }
+   ]
+  },
+  {
+   "type": "file",
+   "bom-ref": "file:frontend/src/assets/fonts/ibm-plex-sans-arabic-arabic-400-normal.woff2",
+   "name": "ibm-plex-sans-arabic-arabic-400-normal.woff2",
+   "version": "5.2.8 (fontsource package)",
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "5f3d512de45926bd49e8ef9da369c9b952b73fc237f8439d7c446cd8a75e575b"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "name": "SIL Open Font License 1.1"
+     }
+    }
+   ],
+   "externalReferences": [
+    {
+     "type": "website",
+     "url": "npm @fontsource/ibm-plex-sans-arabic@5.2.8 (from https://github.com/IBM/plex)"
+    }
+   ],
+   "properties": [
+    {
+     "name": "family",
+     "value": "IBM Plex Sans Arabic"
+    },
+    {
+     "name": "weight",
+     "value": "400"
+    },
+    {
+     "name": "style",
+     "value": "normal"
+    },
+    {
+     "name": "subset",
+     "value": "arabic"
+    },
+    {
+     "name": "licenceFile",
+     "value": "IBM-Plex-Sans-Arabic-OFL.txt"
+    }
+   ]
+  },
+  {
+   "type": "file",
+   "bom-ref": "file:frontend/src/assets/fonts/ibm-plex-sans-arabic-arabic-500-normal.woff2",
+   "name": "ibm-plex-sans-arabic-arabic-500-normal.woff2",
+   "version": "5.2.8 (fontsource package)",
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "0e51dc246c6071ebb61f18898dc765fb397de69c202b8290615fdb4ccca4d818"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "name": "SIL Open Font License 1.1"
+     }
+    }
+   ],
+   "externalReferences": [
+    {
+     "type": "website",
+     "url": "npm @fontsource/ibm-plex-sans-arabic@5.2.8 (from https://github.com/IBM/plex)"
+    }
+   ],
+   "properties": [
+    {
+     "name": "family",
+     "value": "IBM Plex Sans Arabic"
+    },
+    {
+     "name": "weight",
+     "value": "500"
+    },
+    {
+     "name": "style",
+     "value": "normal"
+    },
+    {
+     "name": "subset",
+     "value": "arabic"
+    },
+    {
+     "name": "licenceFile",
+     "value": "IBM-Plex-Sans-Arabic-OFL.txt"
+    }
+   ]
+  },
+  {
+   "type": "file",
+   "bom-ref": "file:frontend/src/assets/fonts/ibm-plex-sans-arabic-arabic-600-normal.woff2",
+   "name": "ibm-plex-sans-arabic-arabic-600-normal.woff2",
+   "version": "5.2.8 (fontsource package)",
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "1804988cf900ecc941b0d5c83354eec9e8b0cae7263cd3c10900c7021f81ff9b"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "name": "SIL Open Font License 1.1"
+     }
+    }
+   ],
+   "externalReferences": [
+    {
+     "type": "website",
+     "url": "npm @fontsource/ibm-plex-sans-arabic@5.2.8 (from https://github.com/IBM/plex)"
+    }
+   ],
+   "properties": [
+    {
+     "name": "family",
+     "value": "IBM Plex Sans Arabic"
+    },
+    {
+     "name": "weight",
+     "value": "600"
+    },
+    {
+     "name": "style",
+     "value": "normal"
+    },
+    {
+     "name": "subset",
+     "value": "arabic"
+    },
+    {
+     "name": "licenceFile",
+     "value": "IBM-Plex-Sans-Arabic-OFL.txt"
+    }
+   ]
+  },
+  {
+   "type": "file",
+   "bom-ref": "file:frontend/src/assets/fonts/ibm-plex-sans-arabic-arabic-700-normal.woff2",
+   "name": "ibm-plex-sans-arabic-arabic-700-normal.woff2",
+   "version": "5.2.8 (fontsource package)",
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "4e28c70b7d19c6ef005168f3ee9c54262b8036a3ee9898c1dff23af922e3faa9"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "name": "SIL Open Font License 1.1"
+     }
+    }
+   ],
+   "externalReferences": [
+    {
+     "type": "website",
+     "url": "npm @fontsource/ibm-plex-sans-arabic@5.2.8 (from https://github.com/IBM/plex)"
+    }
+   ],
+   "properties": [
+    {
+     "name": "family",
+     "value": "IBM Plex Sans Arabic"
+    },
+    {
+     "name": "weight",
+     "value": "700"
+    },
+    {
+     "name": "style",
+     "value": "normal"
+    },
+    {
+     "name": "subset",
+     "value": "arabic"
+    },
+    {
+     "name": "licenceFile",
+     "value": "IBM-Plex-Sans-Arabic-OFL.txt"
+    }
+   ]
+  },
+  {
+   "type": "file",
+   "bom-ref": "file:frontend/src/assets/fonts/ibm-plex-sans-devanagari-devanagari-400-normal.woff2",
+   "name": "ibm-plex-sans-devanagari-devanagari-400-normal.woff2",
+   "version": "5.3.1 (fontsource package)",
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "4062d005210a056e8a7c05b01ee53f9be4275b21bc6243a6d2893e43d650873f"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "name": "SIL Open Font License 1.1"
+     }
+    }
+   ],
+   "externalReferences": [
+    {
+     "type": "website",
+     "url": "npm @fontsource/ibm-plex-sans-devanagari@5.3.1 (from https://github.com/IBM/plex)"
+    }
+   ],
+   "properties": [
+    {
+     "name": "family",
+     "value": "IBM Plex Sans Devanagari"
+    },
+    {
+     "name": "weight",
+     "value": "400"
+    },
+    {
+     "name": "style",
+     "value": "normal"
+    },
+    {
+     "name": "subset",
+     "value": "devanagari"
+    },
+    {
+     "name": "licenceFile",
+     "value": "IBM-Plex-Sans-Devanagari-OFL.txt"
+    }
+   ]
+  },
+  {
+   "type": "file",
+   "bom-ref": "file:frontend/src/assets/fonts/ibm-plex-sans-devanagari-devanagari-700-normal.woff2",
+   "name": "ibm-plex-sans-devanagari-devanagari-700-normal.woff2",
+   "version": "5.3.1 (fontsource package)",
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "cd94d4c7c18ef6d4710c2f907ecd54a97b4d97be596e48c4470d188534080fc0"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "name": "SIL Open Font License 1.1"
+     }
+    }
+   ],
+   "externalReferences": [
+    {
+     "type": "website",
+     "url": "npm @fontsource/ibm-plex-sans-devanagari@5.3.1 (from https://github.com/IBM/plex)"
+    }
+   ],
+   "properties": [
+    {
+     "name": "family",
+     "value": "IBM Plex Sans Devanagari"
+    },
+    {
+     "name": "weight",
+     "value": "700"
+    },
+    {
+     "name": "style",
+     "value": "normal"
+    },
+    {
+     "name": "subset",
+     "value": "devanagari"
+    },
+    {
+     "name": "licenceFile",
+     "value": "IBM-Plex-Sans-Devanagari-OFL.txt"
+    }
+   ]
+  },
+  {
+   "type": "file",
+   "bom-ref": "file:frontend/src/assets/fonts/manrope-latin-600-normal.woff2",
+   "name": "manrope-latin-600-normal.woff2",
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "4b52f2bf3d110469312cbedd409316b145c19be8cb792a17fa6ba91a91ebb23e"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "name": "SIL Open Font License 1.1"
+     }
+    }
+   ],
+   "externalReferences": [
+    {
+     "type": "website",
+     "url": "https://github.com/sharanda/manrope"
+    }
+   ],
+   "properties": [
+    {
+     "name": "family",
+     "value": "Manrope"
+    },
+    {
+     "name": "weight",
+     "value": "600"
+    },
+    {
+     "name": "style",
+     "value": "normal"
+    },
+    {
+     "name": "subset",
+     "value": "latin"
+    },
+    {
+     "name": "licenceFile",
+     "value": "Manrope-OFL.txt"
+    }
+   ]
+  },
+  {
+   "type": "file",
+   "bom-ref": "file:frontend/src/assets/fonts/manrope-latin-700-normal.woff2",
+   "name": "manrope-latin-700-normal.woff2",
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "a97cf33c625a19ecd47ffb685ff3d140fee83b441c4297ccfed3d300e79757a7"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "name": "SIL Open Font License 1.1"
+     }
+    }
+   ],
+   "externalReferences": [
+    {
+     "type": "website",
+     "url": "https://github.com/sharanda/manrope"
+    }
+   ],
+   "properties": [
+    {
+     "name": "family",
+     "value": "Manrope"
+    },
+    {
+     "name": "weight",
+     "value": "700"
+    },
+    {
+     "name": "style",
+     "value": "normal"
+    },
+    {
+     "name": "subset",
+     "value": "latin"
+    },
+    {
+     "name": "licenceFile",
+     "value": "Manrope-OFL.txt"
+    }
+   ]
+  },
+  {
+   "type": "file",
+   "bom-ref": "file:frontend/src/assets/fonts/manrope-latin-800-normal.woff2",
+   "name": "manrope-latin-800-normal.woff2",
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "2c93dbed269346e87b7b3c2e1edae26678743afb6abd60a3d8e6734b3b4e5a6a"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "name": "SIL Open Font License 1.1"
+     }
+    }
+   ],
+   "externalReferences": [
+    {
+     "type": "website",
+     "url": "https://github.com/sharanda/manrope"
+    }
+   ],
+   "properties": [
+    {
+     "name": "family",
+     "value": "Manrope"
+    },
+    {
+     "name": "weight",
+     "value": "800"
+    },
+    {
+     "name": "style",
+     "value": "normal"
+    },
+    {
+     "name": "subset",
+     "value": "latin"
+    },
+    {
+     "name": "licenceFile",
+     "value": "Manrope-OFL.txt"
+    }
+   ]
+  },
+  {
+   "type": "file",
+   "bom-ref": "file:frontend/src/assets/fonts/manrope-latin-ext-600-normal.woff2",
+   "name": "manrope-latin-ext-600-normal.woff2",
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "ec378f8258608335b6627d96fa6c3ef8947c750a6a4a49326cdcfc9592c55dcd"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "name": "SIL Open Font License 1.1"
+     }
+    }
+   ],
+   "externalReferences": [
+    {
+     "type": "website",
+     "url": "https://github.com/sharanda/manrope"
+    }
+   ],
+   "properties": [
+    {
+     "name": "family",
+     "value": "Manrope"
+    },
+    {
+     "name": "weight",
+     "value": "600"
+    },
+    {
+     "name": "style",
+     "value": "normal"
+    },
+    {
+     "name": "subset",
+     "value": "latin-ext"
+    },
+    {
+     "name": "licenceFile",
+     "value": "Manrope-OFL.txt"
+    }
+   ]
+  },
+  {
+   "type": "file",
+   "bom-ref": "file:frontend/src/assets/fonts/manrope-latin-ext-700-normal.woff2",
+   "name": "manrope-latin-ext-700-normal.woff2",
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "029a24962e5b2679be3244df8ab717d82e9c82aea4c055431822d85590280a22"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "name": "SIL Open Font License 1.1"
+     }
+    }
+   ],
+   "externalReferences": [
+    {
+     "type": "website",
+     "url": "https://github.com/sharanda/manrope"
+    }
+   ],
+   "properties": [
+    {
+     "name": "family",
+     "value": "Manrope"
+    },
+    {
+     "name": "weight",
+     "value": "700"
+    },
+    {
+     "name": "style",
+     "value": "normal"
+    },
+    {
+     "name": "subset",
+     "value": "latin-ext"
+    },
+    {
+     "name": "licenceFile",
+     "value": "Manrope-OFL.txt"
+    }
+   ]
+  },
+  {
+   "type": "file",
+   "bom-ref": "file:frontend/src/assets/fonts/manrope-latin-ext-800-normal.woff2",
+   "name": "manrope-latin-ext-800-normal.woff2",
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "dc1b4e6285f76f561f325bdc88fd01febb191b2dd3bcaf1dfdbb479c6f5bea9a"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "name": "SIL Open Font License 1.1"
+     }
+    }
+   ],
+   "externalReferences": [
+    {
+     "type": "website",
+     "url": "https://github.com/sharanda/manrope"
+    }
+   ],
+   "properties": [
+    {
+     "name": "family",
+     "value": "Manrope"
+    },
+    {
+     "name": "weight",
+     "value": "800"
+    },
+    {
+     "name": "style",
+     "value": "normal"
+    },
+    {
+     "name": "subset",
+     "value": "latin-ext"
+    },
+    {
+     "name": "licenceFile",
+     "value": "Manrope-OFL.txt"
+    }
+   ]
   }
  ]
 }

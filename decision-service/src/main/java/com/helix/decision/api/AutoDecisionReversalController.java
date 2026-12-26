@@ -15,7 +15,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * BDB H.4 — a person's override / appeal of an AUTOMATED decline, and the release of the applicant's held notice. Each
+ * H.4 — a person's override / appeal of an AUTOMATED decline, and the release of the applicant's held notice. Each
  * is a human gate: X-Actor is required (400, no default), a non-person is 403, and every refusal comes before anything
  * is written. The override routes and decides through the ordinary route and decide (there is no second decide path).
  */

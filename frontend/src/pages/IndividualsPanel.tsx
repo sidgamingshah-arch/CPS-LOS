@@ -15,6 +15,11 @@ import { useState } from "react";
 import { documents, individuals, integrity, masters, fmt } from "../api";
 import { useApp } from "../app-context";
 import { sameActor } from "../authz";
+import { PolicyField, policyMissing, useFormPolicy } from "../policy-field";
+import IndividualCandidates from "./IndividualCandidates";
+import IndividualScreening from "./IndividualScreening";
+import IndividualExposureCard from "./IndividualExposureCard";
+import KycPeopleReadinessCard, { useKycPeopleReadiness } from "./KycPeopleReadiness";
 import {
   Button, Card, CodeSelect, DataTable, DatePicker, DegradedNotice, DeterministicBadge, Field, Fold, GateButton, HumanBadge, KeyValue,
   MultiFileInput, Notice, RefusalNotice, Select, StatusChip, useAction, useAsync, type Col, type Tone,
@@ -29,6 +34,11 @@ const ROLE_OPTIONS = [
   { code: "KEY_PERSON", label: "Key person" },
   { code: "UBO", label: "Beneficial owner (UBO)" },
 ];
+// the labels FIELD_POLICY INDIVIDUAL's refusals and gaps fall back to (the create request's own component names)
+const REGISTER_LABELS: Record<string, string> = {
+  fullName: "Full name", idType: "ID type", issuingCountry: "Issuing country", nationalId: "National ID",
+  nationality: "Nationality", dateOfBirth: "Date of birth", idExpiry: "ID expiry",
+};
 const DUPLICATE = /INDIVIDUAL_ALREADY_REGISTERED.*?\b(IND-[A-Z0-9]{8})\b/;
 
 /** The ID&V words are their own vocabulary (not the generic status table): toned here, with the label as sent. */
@@ -55,14 +65,25 @@ function share(r: any) {
   return <span className="stack"><span>{(Number(r.uboEffectiveOwnership) * 100).toFixed(2)}%</span><DeterministicBadge label="UBO GRAPH" /></span>;
 }
 
-function RegisterForm({ policy, onDone, onLink }: { policy: any; onDone: (ref: string) => void; onLink: (ref: string) => void }) {
+/**
+ * The register door's form. From a "People named elsewhere" row (`initialName` and `linkWord` set, review
+ * d-conformance-1) the candidate's name is prefilled, shown and editable, never an ID; a registration, or the 409 naming
+ * the reference the identity is already held under, then leads to absorbing that reference into the candidate.
+ */
+function RegisterForm({ policy, onDone, onLink, initialName, linkWord = "Link" }: {
+  policy: any; onDone: (ref: string) => void; onLink: (ref: string) => void; initialName?: string; linkWord?: string;
+}) {
   const { actor } = useApp();
   const { run, busy, refusal } = useAction();
   const types: any[] = policy?.idTypes ?? [];
-  const [f, setF] = useState<Record<string, string>>({ idType: "", issuingCountry: "" });
+  const [f, setF] = useState<Record<string, string>>({ idType: "", issuingCountry: "", ...(initialName ? { fullName: initialName } : {}) });
   const [dup, setDup] = useState<string | null>(null);
   const set = (k: string) => (e: any) => setF({ ...f, [k]: typeof e === "string" ? e : e.target.value });
   const type = types.find((t) => t.code === f.idType);
+  // FIELD_POLICY INDIVIDUAL (Master Data → Field rules): labels, help, show / hide and required — the server enforces
+  // the same rules on registration, before anything is written
+  const pol = useFormPolicy("INDIVIDUAL", f);
+  const gaps = policyMissing(pol, { ...f, issuingCountry: f.issuingCountry || type?.issuingCountry || "" }, REGISTER_LABELS);
   const submit = () => run(() => individuals.register({
     fullName: f.fullName, idType: f.idType, issuingCountry: (f.issuingCountry || type?.issuingCountry || "").toUpperCase(),
     nationalId: f.nationalId, nationality: (f.nationality || "").toUpperCase() || undefined,
@@ -81,23 +102,24 @@ function RegisterForm({ policy, onDone, onLink }: { policy: any; onDone: (ref: s
           <Select value={f.idType} onChange={set("idType")} placeholder="Choose…"
             options={types.map((t) => ({ code: t.code, label: t.label }))} />
         </Field>
-        <Field label="Issuing country" hint={type?.issuingCountry ? `This ID is issued by ${type.issuingCountry}` : "ISO 3166 alpha-2, e.g. BH"}>
+        <PolicyField policy={pol} name="issuingCountry" label="Issuing country" hint={type?.issuingCountry ? `This ID is issued by ${type.issuingCountry}` : "ISO 3166 alpha-2, a two-letter country code"}>
           <input value={f.issuingCountry || type?.issuingCountry || ""} onChange={set("issuingCountry")} maxLength={2} />
-        </Field>
+        </PolicyField>
         <Field label="National ID" required hint="Stored encrypted and shown masked; never repeated back">
           <input value={f.nationalId ?? ""} onChange={set("nationalId")} autoComplete="off" />
         </Field>
-        <Field label="Nationality" hint="ISO 3166 alpha-2, e.g. BH"><input value={f.nationality ?? ""} onChange={set("nationality")} maxLength={2} /></Field>
-        <Field label="Date of birth"><DatePicker value={f.dateOfBirth ?? ""} onChange={set("dateOfBirth")} max={new Date().toISOString().slice(0, 10)} /></Field>
-        <Field label="ID expiry"><DatePicker value={f.idExpiry ?? ""} onChange={set("idExpiry")} /></Field>
+        <PolicyField policy={pol} name="nationality" label="Nationality" hint="ISO 3166 alpha-2, a two-letter country code"><input value={f.nationality ?? ""} onChange={set("nationality")} maxLength={2} /></PolicyField>
+        <PolicyField policy={pol} name="dateOfBirth" label="Date of birth"><DatePicker value={f.dateOfBirth ?? ""} onChange={set("dateOfBirth")} max={new Date().toISOString().slice(0, 10)} /></PolicyField>
+        <PolicyField policy={pol} name="idExpiry" label="ID expiry"><DatePicker value={f.idExpiry ?? ""} onChange={set("idExpiry")} /></PolicyField>
       </div>
       <div className="row">
-        <Button busy={busy} disabled={!f.fullName || !f.idType || !f.nationalId} onClick={submit}>Register person</Button>
+        <Button busy={busy} disabled={!f.fullName || !f.idType || !f.nationalId || gaps.length > 0} onClick={submit}>Register person</Button>
+        {gaps.length > 0 && <span className="muted small">Required by the field rules: {gaps.join(", ")}</span>}
       </div>
       {dup && (
         <Notice kind="warn" title="This person is already registered">
-          <span className="row">One identity is one record: link {dup} instead.
-            <Button size="sm" onClick={() => onLink(dup)}>Link {dup}</Button></span>
+          <span className="row">One identity is one record: {linkWord.toLowerCase()} {dup} instead.
+            <Button size="sm" onClick={() => onLink(dup)}>{linkWord} {dup}</Button></span>
         </Notice>
       )}
       {refusal && <RefusalNotice message={refusal} />}
@@ -262,12 +284,15 @@ export default function IndividualsPanel({ cpId }: { cpId: number }) {
   const [selected, setSelected] = useState<any>(null);
   const mayMaintain = (roles ?? []).some((r) => MAINTAIN_ROLES.includes(r));
   const reason = "A person holding individual-maintain (RM, RM head, analyst, credit ops, compliance) maintains people";
+  const readiness = useKycPeopleReadiness(cpId);
+  const [candidatesRead, setCandidatesRead] = useState(0);
+  const changed = () => { list.reload(); readiness.reload(); setCandidatesRead((n) => n + 1); };
 
   const endRole = (r: any) => run((input) => individuals.endRole(cpId, r.roleId, String(input?.reason ?? ""), actor), {
     confirm: { title: `End ${r.individualRef}'s ${String(r.role).replace(/_/g, " ").toLowerCase()} role`, confirmLabel: "End role", tone: "danger",
       body: "The role is kept with who ended it, when and why; nothing is deleted.",
       fields: [{ name: "reason", label: "Reason", kind: "textarea", required: true }] },
-    success: "Role ended", reload: list.reload,
+    success: "Role ended", reload: changed,
   });
 
   const cols: Col<any>[] = [
@@ -303,14 +328,21 @@ export default function IndividualsPanel({ cpId }: { cpId: number }) {
           {mode === "register" && <RegisterForm policy={policy}
             onDone={(ref) => { setLinkRef(ref); setMode("link"); }}
             onLink={(ref) => { setLinkRef(ref); setMode("link"); }} />}
-          {mode === "link" && <LinkForm key={linkRef ?? "new"} cpId={cpId} initialRef={linkRef} onDone={() => { setMode(""); list.reload(); }} />}
+          {mode === "link" && <LinkForm key={linkRef ?? "new"} cpId={cpId} initialRef={linkRef} onDone={() => { setMode(""); changed(); }} />}
           <DataTable id={`cp-people-${cpId}`} rows={list.data ?? []} loading={list.loading} error={list.error}
             rowKey={(r: any) => String(r.roleId)} columns={cols} minimal />
           {refusal && <RefusalNotice message={refusal} />}
         </div>
       </Card>
+      <KycPeopleReadinessCard readiness={readiness} />
+      <IndividualCandidates cpId={cpId} onLinked={changed} readCount={candidatesRead}
+        renderRegister={(name, onRegistered) => <RegisterForm policy={policy} initialName={name} linkWord="Absorb into"
+          onDone={onRegistered} onLink={onRegistered} />} />
       {/* keyed by person: another person's card starts empty (no file, kind, stored document or refusal carried over) */}
-      {selected && <IdvHistory key={selected.individualRef ?? selected.reference} cpId={cpId} person={selected} policy={policy} onChange={list.reload} />}
+      {selected && <IdvHistory key={selected.individualRef ?? selected.reference} cpId={cpId} person={selected} policy={policy} onChange={changed} />}
+      {selected && <IndividualScreening key={`scr-${selected.individualRef ?? selected.reference}`} cpId={cpId} person={selected} policy={policy}
+        policyRead={{ loading: policyRec.loading, error: policyRec.error }} onChange={changed} />}
+      {selected && <IndividualExposureCard key={`exp-${selected.individualRef ?? selected.reference}`} person={selected} />}
     </div>
   );
 }

@@ -56,6 +56,8 @@ public final class ApiClientScopes {
      */
     public static final List<String> INTERNAL_ONLY = List.of(
             "* /config/api/auth/**",
+            // U3a: the bank's view of its own application page (a person's read; never a channel's receipt scope)
+            "* /origination/api/channel-intake/**",
             "* /config/api/api-clients",
             "* /config/api/api-clients/**",
             "* /config/api/access-report",
@@ -65,6 +67,9 @@ public final class ApiClientScopes {
             // Theme P: the person register — personal data, person-only reads and writes, the SERVICE-only facts door
             "* /counterparty/api/individuals",
             "* /counterparty/api/individuals/**",
+            // Theme P (week 4): the SERVICE-only connected-exposure door counterparty-service reads a person's exposure
+            // through. By METHOD (it is a POST), so the grantable GET /portfolio/api/portfolio/** stays grantable.
+            "POST|PUT|PATCH|DELETE /portfolio/api/portfolio/exposures/connected",
             "* /*/api/sweeps/**",
             "* /*/api/tasks/mirror/**",
             // a person's work queue (an unassigned mirror task closes by dedupe key for any SERVICE principal)
@@ -107,6 +112,7 @@ public final class ApiClientScopes {
             "POST /origination/api/applications/*/facilities/*/amend",
             "POST /limits/api/limits/resync-facility",
             "POST /limits/api/limits/*/extend",
+            "POST /limits/api/limits/cancellations/facility-closure",
             // Limit construction outside a deal: a root (origination's SCF programme limit is the one service
             // caller) and a child under any node, neither with a person or sanction gate. A product processor
             // consumes limits (view / validate / utilise), it never creates one. POST .../build/{ref} is not

@@ -1,0 +1,1208 @@
+{
+  "run_started": "2026-12-25T14:55:26+00:00",
+  "total_duration_sec": 255.0356526374817,
+  "java_version": "Picked up JAVA_TOOL_OPTIONS: -Djavax.net.ssl.trustStore=/etc/ssl/certs/java/cacerts -Djavax.net.ssl.trustStoreType=JKS -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=33113 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=",
+  "git_sha": "4d8d48e0885b",
+  "git_branch": "claude/ubi-u5-d-hybrid-retrieval",
+  "reference_data": {
+    "jurisdictions": [
+      {
+        "code": "IN-RBI",
+        "name": "India \u2014 Reserve Bank of India (SA Directions 2026 / IRAC)",
+        "effectiveFrom": "2027-04-01",
+        "capitalApproach": "SA",
+        "capitalRuleset": "rbi_sa_directions_2026",
+        "ecraMapping": "rbi_ecra_2026",
+        "odrAdjustment": "rbi_odr_band",
+        "dueDiligenceRequired": true,
+        "saccrEnabled": true,
+        "cvaApproach": "BA-CVA",
+        "provisioningFrameworks": [
+          "ind_as_109",
+          "irac"
+        ],
+        "reportedProvisionPolicy": "max(ecl,irac)",
+        "sicrRules": "ind_as_109_sicr_v2",
+        "exposureLimits": "rbi_large_exposure_framework",
+        "kycCddRules": "rbi_kyc_md_tiers",
+        "reportingPack": "rbi_returns_2027",
+        "dataResidency": "in-region-only",
+        "active": true
+      },
+      {
+        "code": "AE-CBUAE",
+        "name": "UAE \u2014 Central Bank of the UAE (Basel III)",
+        "effectiveFrom": "2024-01-01",
+        "capitalApproach": "SA",
+        "capitalRuleset": "cbuae_sa_basel3",
+        "ecraMapping": "cbuae_ecra",
+        "odrAdjustment": null,
+        "dueDiligenceRequired": false,
+        "saccrEnabled": true,
+        "cvaApproach": "SA-CVA",
+        "provisioningFrameworks": [
+          "ifrs_9"
+        ],
+        "reportedProvisionPolicy": "ecl",
+        "sicrRules": "ifrs_9_sicr_v1",
+        "exposureLimits": "cbuae_large_exposure",
+        "kycCddRules": "cbuae_aml_tiers",
+        "reportingPack": "cbuae_returns",
+        "dataResidency": "in-region-only",
+        "active": true
+      },
+      {
+        "code": "BH-CBB",
+        "name": "Bahrain \u2014 Central Bank of Bahrain (Basel III, illustrative pack)",
+        "effectiveFrom": "2026-01-01",
+        "capitalApproach": "SA",
+        "capitalRuleset": "cbb_sa_basel3_illustrative",
+        "ecraMapping": "cbb_ecra_illustrative",
+        "odrAdjustment": null,
+        "dueDiligenceRequired": false,
+        "saccrEnabled": true,
+        "cvaApproach": "SA-CVA",
+        "provisioningFrameworks": [
+          "ifrs_9"
+        ],
+        "reportedProvisionPolicy": "ecl",
+        "sicrRules": "cbb_ifrs_9_sicr_illustrative",
+        "exposureLimits": "cbb_large_exposure_illustrative",
+        "kycCddRules": "cbb_aml_tiers_illustrative",
+        "reportingPack": "cbb_returns_illustrative",
+        "dataResidency": "in-region-only",
+        "active": true
+      }
+    ],
+    "rule_packs_IN": [
+      {
+        "id": 1,
+        "code": "rbi_sa_directions_2026",
+        "type": "CAPITAL_SA",
+        "jurisdiction": "IN-RBI",
+        "version": 1,
+        "effectiveFrom": "2026-01-01",
+        "active": true,
+        "payload": {
+          "unrated_risk_weights": {
+            "SOVEREIGN": 0.0,
+            "BANK": 0.4,
+            "CORPORATE": 1.0,
+            "SME_CORPORATE": 0.85,
+            "SPECIALISED_LENDING": 1.0,
+            "EQUITY": 2.5,
+            "OTHER": 1.0
+          },
+          "below_investment_grade_corporate_rw": 1.5,
+          "slotting_risk_weights": {
+            "STRONG": 0.7,
+            "GOOD": 0.9,
+            "SATISFACTORY": 1.15,
+            "WEAK": 2.5,
+            "DEFAULT": 0.0
+          },
+          "ccf_undrawn_commitment": 0.4,
+          "ccf_trade_contingent": 0.2,
+          "ccf_direct_credit_substitute": 1.0,
+          "ccf_by_facility_type": {
+            "REVOLVING_CREDIT": "ccf_undrawn_commitment",
+            "TRADE_LINE": "ccf_trade_contingent",
+            "GUARANTEE": "ccf_direct_credit_substitute",
+            "BANK_GUARANTEE": "ccf_direct_credit_substitute",
+            "LETTER_OF_CREDIT": "ccf_direct_credit_substitute"
+          },
+          "crm_collateral_haircuts": {
+            "CASH": 0.0,
+            "GOVT_SECURITIES": 0.02,
+            "EQUITY_LISTED": 0.25,
+            "PROPERTY": 0.4,
+            "RECEIVABLES": 0.5
+          },
+          "due_diligence_uplift": 0.25,
+          "capital_ratio_min": 0.09
+        },
+        "policySignedOffBy": "seed.policy.officer",
+        "policySignedOffAt": "2026-12-25T14:53:52.548Z",
+        "modelRiskSignedOffBy": "seed.model.risk",
+        "modelRiskSignedOffAt": "2026-12-25T14:53:52.548Z",
+        "createdBy": "seed",
+        "createdAt": "2026-12-25T14:53:52.550Z",
+        "basedOnVersion": 0,
+        "previewAckBy": null,
+        "previewAckAt": null,
+        "previewSha256": null,
+        "imported": false,
+        "fullySignedOff": true
+      },
+      {
+        "id": 2,
+        "code": "rbi_ecra_2026",
+        "type": "ECRA_MAPPING",
+        "jurisdiction": "IN-RBI",
+        "version": 1,
+        "effectiveFrom": "2026-01-01",
+        "active": true,
+        "payload": {
+          "corporate": {
+            "AAA_AA": 0.2,
+            "A": 0.5,
+            "BBB": 1.0,
+            "BB": 1.0,
+            "B_AND_BELOW": 1.5,
+            "UNRATED": 1.0
+          },
+          "bank": {
+            "AAA_AA": 0.2,
+            "A": 0.3,
+            "BBB": 0.5,
+            "BB": 1.0,
+            "B_AND_BELOW": 1.5,
+            "UNRATED": 0.4
+          },
+          "internal_grade_to_bucket": {
+            "AAA": "AAA_AA",
+            "AA": "AAA_AA",
+            "A": "A",
+            "BBB": "BBB",
+            "BB": "BB",
+            "B": "B_AND_BELOW",
+            "CCC": "B_AND_BELOW",
+            "CC": "B_AND_BELOW",
+            "C": "B_AND_BELOW",
+            "D": "B_AND_BELOW"
+          }
+        },
+        "policySignedOffBy": "seed.policy.officer",
+        "policySignedOffAt": "2026-12-25T14:53:52.553Z",
+        "modelRiskSignedOffBy": "seed.model.risk",
+        "modelRiskSignedOffAt": "2026-12-25T14:53:52.553Z",
+        "createdBy": "seed",
+        "createdAt": "2026-12-25T14:53:52.553Z",
+        "basedOnVersion": 0,
+        "previewAckBy": null,
+        "previewAckAt": null,
+        "previewSha256": null,
+        "imported": false,
+        "fullySignedOff": true
+      },
+      {
+        "id": 3,
+        "code": "rbi_rating_pd_v3",
+        "type": "RATING_PD_MAP",
+        "jurisdiction": "IN-RBI",
+        "version": 1,
+        "effectiveFrom": "2026-01-01",
+        "active": true,
+        "payload": {
+          "AAA": 0.0003,
+          "AA": 0.0005,
+          "A": 0.001,
+          "BBB": 0.003,
+          "BB": 0.01,
+          "B": 0.035,
+          "CCC": 0.12,
+          "CC": 0.25,
+          "C": 0.4,
+          "D": 1.0
+        },
+        "policySignedOffBy": "seed.policy.officer",
+        "policySignedOffAt": "2026-12-25T14:53:52.559Z",
+        "modelRiskSignedOffBy": "seed.model.risk",
+        "modelRiskSignedOffAt": "2026-12-25T14:53:52.559Z",
+        "createdBy": "seed",
+        "createdAt": "2026-12-25T14:53:52.560Z",
+        "basedOnVersion": 0,
+        "previewAckBy": null,
+        "previewAckAt": null,
+        "previewSha256": null,
+        "imported": false,
+        "fullySignedOff": true
+      },
+      {
+        "id": 5,
+        "code": "rbi_lgd_foundation",
+        "type": "LGD_MAP",
+        "jurisdiction": "IN-RBI",
+        "version": 1,
+        "effectiveFrom": "2026-01-01",
+        "active": true,
+        "payload": {
+          "SENIOR_UNSECURED": 0.45,
+          "SENIOR_SECURED": 0.25,
+          "SUBORDINATED": 0.75,
+          "FULLY_COLLATERALISED": 0.15
+        },
+        "policySignedOffBy": "seed.policy.officer",
+        "policySignedOffAt": "2026-12-25T14:53:52.567Z",
+        "modelRiskSignedOffBy": "seed.model.risk",
+        "modelRiskSignedOffAt": "2026-12-25T14:53:52.567Z",
+        "createdBy": "seed",
+        "createdAt": "2026-12-25T14:53:52.567Z",
+        "basedOnVersion": 0,
+        "previewAckBy": null,
+        "previewAckAt": null,
+        "previewSha256": null,
+        "imported": false,
+        "fullySignedOff": true
+      },
+      {
+        "id": 6,
+        "code": "ind_as_109_sicr_v2",
+        "type": "PROVISIONING",
+        "jurisdiction": "IN-RBI",
+        "version": 1,
+        "effectiveFrom": "2026-01-01",
+        "active": true,
+        "payload": {
+          "sicr_dpd_stage2": 30,
+          "sicr_dpd_stage3": 90,
+          "sicr_notch_downgrade_stage2": 3,
+          "ecl_macro_overlay": 1.1,
+          "irac_provision_rates": {
+            "STANDARD": 0.004,
+            "SUB_STANDARD": 0.15,
+            "DOUBTFUL": 0.4,
+            "LOSS": 1.0
+          },
+          "irac_dpd_substandard": 90,
+          "irac_dpd_doubtful": 365,
+          "reported_provision_policy": "max(ecl,irac)",
+          "sma_enabled": 1,
+          "sma_0_max_dpd": 30,
+          "sma_1_max_dpd": 60,
+          "sma_2_max_dpd": 90,
+          "crilc_exposure_threshold": 50000000.0,
+          "irac_doubtful_age_bands": {
+            "D1": 0.25,
+            "D2": 0.4,
+            "D3": 1.0
+          },
+          "irac_doubtful_unsecured_rate": 1.0,
+          "irac_doubtful_d1_max_dpd": 730,
+          "irac_doubtful_d2_max_dpd": 1460,
+          "restructure_npa_hold_months": 12,
+          "restructure_classification_floor": "SUB_STANDARD",
+          "drawing_power_enabled": 1,
+          "dp_stock_margin_pct": 0.25,
+          "dp_debtor_margin_pct": 0.4,
+          "dp_debtor_ageing_days": 90
+        },
+        "policySignedOffBy": "seed.policy.officer",
+        "policySignedOffAt": "2026-12-25T14:53:52.569Z",
+        "modelRiskSignedOffBy": "seed.model.risk",
+        "modelRiskSignedOffAt": "2026-12-25T14:53:52.569Z",
+        "createdBy": "seed",
+        "createdAt": "2026-12-25T14:53:52.570Z",
+        "basedOnVersion": 0,
+        "previewAckBy": null,
+        "previewAckAt": null,
+        "previewSha256": null,
+        "imported": false,
+        "fullySignedOff": true
+      },
+      {
+        "id": 8,
+        "code": "rbi_doa_matrix",
+        "type": "DOA_MATRIX",
+        "jurisdiction": "IN-RBI",
+        "version": 1,
+        "effectiveFrom": "2026-01-01",
+        "active": true,
+        "payload": {
+          "levels": [
+            {
+              "max_amount": 50000000.0,
+              "min_grade": "BBB",
+              "authority": "RM_HEAD",
+              "committee_label": "Regional/Zonal Office Credit Committee",
+              "composition": "DGM/GM-chaired \u2014 smaller wholesale limits, renewals"
+            },
+            {
+              "max_amount": 250000000.0,
+              "min_grade": "BB",
+              "authority": "CREDIT_OFFICER",
+              "committee_label": "Circle / FGM-level Credit Committee",
+              "composition": "GM/CGM-chaired \u2014 mid-corporate range"
+            },
+            {
+              "max_amount": 1000000000.0,
+              "min_grade": "B",
+              "authority": "CREDIT_COMMITTEE",
+              "committee_label": "Head-Office Credit Approval Committee (HOCAC-I/II)",
+              "composition": "CGM/ED-chaired, with risk & finance \u2014 large corporate"
+            },
+            {
+              "max_amount": 1.7976931348623157e+308,
+              "min_grade": "D",
+              "authority": "BOARD_COMMITTEE",
+              "committee_label": "HOCAC-III / Management Committee of the Board / Board",
+              "composition": "MD & CEO-chaired, escalating to the Board \u2014 largest exposures"
+            }
+          ],
+          "deviation_escalates_one_level": true,
+          "below_hurdle_requires_escalation": true,
+          "hurdle_grade": "BB",
+          "committee_ladder": [
+            {
+              "tier": "Regional/Zonal Office Credit Committee",
+              "chair": "DGM/GM",
+              "span": "Smaller wholesale limits, renewals"
+            },
+            {
+              "tier": "Circle / FGM-level Credit Committee",
+              "chair": "GM/CGM",
+              "span": "Mid-corporate range"
+            },
+            {
+              "tier": "HOCAC-I",
+              "chair": "CGM, with risk & finance",
+              "span": "Large corporate, lower band"
+            },
+            {
+              "tier": "HOCAC-II",
+              "chair": "ED",
+              "span": "Large corporate, upper band"
+            },
+            {
+              "tier": "HOCAC-III",
+              "chair": "MD & CEO",
+              "span": "Largest within MD's delegated powers"
+            },
+            {
+              "tier": "Management Committee of the Board (MCB)",
+              "chair": "MD, EDs, directors",
+              "span": "Beyond MD's powers"
+            },
+            {
+              "tier": "Board / Board Credit Committee",
+              "chair": "Full board",
+              "span": "Policy, ratification, review of sanctions"
+            }
+          ],
+          "escalation_matrix": [
+            {
+              "trigger": "Quantum exceeds tier's DoP",
+              "escalates_to": "Next committee tier (the ladder above)"
+            },
+            {
+              "trigger": "Rating below hurdle / rating override",
+              "escalates_to": "One level above normal sanctioning tier + CRO concurrence"
+            },
+            {
+              "trigger": "Policy deviation (LTV, tenor, unsecured, pricing concession)",
+              "escalates_to": "Deviation grid \u2014 typically one tier up"
+            },
+            {
+              "trigger": "Group exposure nearing internal / LEF cap",
+              "escalates_to": "HOCAC-III / MCB with risk vetting"
+            },
+            {
+              "trigger": "Any sanction exercised",
+              "escalates_to": "Post-facto review by the next higher authority / MCB / Board"
+            }
+          ],
+          "lines_of_defence": {
+            "RM": "FIRST",
+            "RM_HEAD": "FIRST",
+            "ANALYST": "FIRST",
+            "CREDIT_OPS": "SECOND",
+            "CREDIT_OFFICER": "SECOND",
+            "CREDIT_COMMITTEE": "SECOND",
+            "CRO": "SECOND",
+            "COMPLIANCE": "SECOND",
+            "PORTFOLIO": "SECOND",
+            "LEGAL": "SECOND",
+            "CAD_OPS": "SECOND",
+            "BOARD_COMMITTEE": "OVERSIGHT"
+          }
+        },
+        "policySignedOffBy": "seed.policy.officer",
+        "policySignedOffAt": "2026-12-25T14:53:52.580Z",
+        "modelRiskSignedOffBy": "seed.model.risk",
+        "modelRiskSignedOffAt": "2026-12-25T14:53:52.580Z",
+        "createdBy": "seed",
+        "createdAt": "2026-12-25T14:53:52.581Z",
+        "basedOnVersion": 0,
+        "previewAckBy": null,
+        "previewAckAt": null,
+        "previewSha256": null,
+        "imported": false,
+        "fullySignedOff": true
+      },
+      {
+        "id": 13,
+        "code": "rbi_concentration_limits",
+        "type": "CONCENTRATION_LIMITS",
+        "jurisdiction": "IN-RBI",
+        "version": 1,
+        "effectiveFrom": "2026-01-01",
+        "active": true,
+        "payload": {
+          "capital_base": 50000000000.0,
+          "watch_pct": 0.8,
+          "warning_pct": 0.9,
+          "capital_buffer_pct": 0.1,
+          "dimensions": {
+            "SINGLE_NAME": {
+              "basis": "CAPITAL",
+              "limitPct": 0.15
+            },
+            "GROUP": {
+              "basis": "CAPITAL",
+              "limitPct": 0.25
+            },
+            "SECTOR": {
+              "basis": "PORTFOLIO",
+              "limitPct": 0.2
+            },
+            "GEOGRAPHY": {
+              "basis": "PORTFOLIO",
+              "limitPct": 0.4
+            },
+            "INSTRUMENT": {
+              "basis": "PORTFOLIO",
+              "limitPct": 0.5
+            },
+            "DURATION_BUCKET": {
+              "basis": "PORTFOLIO",
+              "limitPct": 0.45
+            },
+            "RATING": {
+              "basis": "PORTFOLIO",
+              "limitPct": 0.35
+            },
+            "CURRENCY": {
+              "basis": "PORTFOLIO",
+              "limitPct": 0.6
+            },
+            "SECTOR_x_GEOGRAPHY": {
+              "basis": "PORTFOLIO",
+              "limitPct": 0.15
+            },
+            "RATING_x_SECTOR": {
+              "basis": "PORTFOLIO",
+              "limitPct": 0.12
+            }
+          },
+          "correlations": {
+            "INFRASTRUCTURE": {
+              "CONSTRUCTION": 0.8,
+              "STEEL": 0.7,
+              "POWER": 0.65,
+              "REAL_ESTATE": 0.55,
+              "MANUFACTURING": 0.45,
+              "LOGISTICS": 0.4,
+              "RETAIL": 0.2,
+              "TRADE": 0.2
+            },
+            "REAL_ESTATE": {
+              "CONSTRUCTION": 0.85,
+              "STEEL": 0.6,
+              "INFRASTRUCTURE": 0.55,
+              "MANUFACTURING": 0.35,
+              "RETAIL": 0.3,
+              "POWER": 0.3,
+              "LOGISTICS": 0.25,
+              "TRADE": 0.2
+            },
+            "MANUFACTURING": {
+              "STEEL": 0.65,
+              "LOGISTICS": 0.55,
+              "TRADE": 0.5,
+              "INFRASTRUCTURE": 0.45,
+              "CONSTRUCTION": 0.4,
+              "RETAIL": 0.4,
+              "POWER": 0.35,
+              "REAL_ESTATE": 0.35
+            },
+            "RETAIL": {
+              "TRADE": 0.75,
+              "LOGISTICS": 0.6,
+              "MANUFACTURING": 0.4,
+              "REAL_ESTATE": 0.3,
+              "INFRASTRUCTURE": 0.2
+            },
+            "TRADE": {
+              "RETAIL": 0.75,
+              "LOGISTICS": 0.65,
+              "MANUFACTURING": 0.5,
+              "INFRASTRUCTURE": 0.2
+            },
+            "LOGISTICS": {
+              "TRADE": 0.65,
+              "RETAIL": 0.6,
+              "MANUFACTURING": 0.55,
+              "INFRASTRUCTURE": 0.4
+            },
+            "STEEL": {
+              "INFRASTRUCTURE": 0.7,
+              "MANUFACTURING": 0.65,
+              "CONSTRUCTION": 0.65,
+              "REAL_ESTATE": 0.6,
+              "POWER": 0.45
+            },
+            "CONSTRUCTION": {
+              "REAL_ESTATE": 0.85,
+              "INFRASTRUCTURE": 0.8,
+              "STEEL": 0.65,
+              "MANUFACTURING": 0.4,
+              "POWER": 0.4
+            },
+            "POWER": {
+              "INFRASTRUCTURE": 0.65,
+              "STEEL": 0.45,
+              "CONSTRUCTION": 0.4,
+              "MANUFACTURING": 0.35,
+              "REAL_ESTATE": 0.3
+            }
+          }
+        },
+        "policySignedOffBy": "seed.policy.officer",
+        "policySignedOffAt": "2026-12-25T14:53:52.606Z",
+        "modelRiskSignedOffBy": "seed.model.risk",
+        "modelRiskSignedOffAt": "2026-12-25T14:53:52.606Z",
+        "createdBy": "seed",
+        "createdAt": "2026-12-25T14:53:52.606Z",
+        "basedOnVersion": 0,
+        "previewAckBy": null,
+        "previewAckAt": null,
+        "previewSha256": null,
+        "imported": false,
+        "fullySignedOff": true
+      },
+      {
+        "id": 14,
+        "code": "rbi_pricing_v1",
+        "type": "PRICING",
+        "jurisdiction": "IN-RBI",
+        "version": 1,
+        "effectiveFrom": "2026-01-01",
+        "active": true,
+        "payload": {
+          "hurdle_raroc": 0.15,
+          "cost_of_funds": 0.075,
+          "opex_rate": 0.01,
+          "target_capital_ratio": 0.12,
+          "min_spread": 0.005,
+          "exception_single_level_bps": 100,
+          "exception_two_level_bps": 200
+        },
+        "policySignedOffBy": "seed.policy.officer",
+        "policySignedOffAt": "2026-12-25T14:53:52.615Z",
+        "modelRiskSignedOffBy": "seed.model.risk",
+        "modelRiskSignedOffAt": "2026-12-25T14:53:52.615Z",
+        "createdBy": "seed",
+        "createdAt": "2026-12-25T14:53:52.615Z",
+        "basedOnVersion": 0,
+        "previewAckBy": null,
+        "previewAckAt": null,
+        "previewSha256": null,
+        "imported": false,
+        "fullySignedOff": true
+      }
+    ],
+    "rule_packs_AE": [
+      {
+        "id": 19,
+        "code": "cbuae_sa_basel3",
+        "type": "CAPITAL_SA",
+        "jurisdiction": "AE-CBUAE",
+        "version": 1,
+        "effectiveFrom": "2026-01-01",
+        "active": true,
+        "payload": {
+          "unrated_risk_weights": {
+            "SOVEREIGN": 0.0,
+            "BANK": 0.4,
+            "CORPORATE": 1.0,
+            "SME_CORPORATE": 0.85,
+            "SPECIALISED_LENDING": 1.0,
+            "EQUITY": 2.5,
+            "OTHER": 1.0
+          },
+          "below_investment_grade_corporate_rw": 1.5,
+          "slotting_risk_weights": {
+            "STRONG": 0.7,
+            "GOOD": 0.9,
+            "SATISFACTORY": 1.15,
+            "WEAK": 2.5,
+            "DEFAULT": 0.0
+          },
+          "ccf_undrawn_commitment": 0.4,
+          "ccf_trade_contingent": 0.2,
+          "ccf_direct_credit_substitute": 1.0,
+          "ccf_by_facility_type": {
+            "REVOLVING_CREDIT": "ccf_undrawn_commitment",
+            "TRADE_LINE": "ccf_trade_contingent",
+            "GUARANTEE": "ccf_direct_credit_substitute",
+            "BANK_GUARANTEE": "ccf_direct_credit_substitute",
+            "LETTER_OF_CREDIT": "ccf_direct_credit_substitute"
+          },
+          "crm_collateral_haircuts": {
+            "CASH": 0.0,
+            "GOVT_SECURITIES": 0.02,
+            "EQUITY_LISTED": 0.25,
+            "PROPERTY": 0.4,
+            "RECEIVABLES": 0.5
+          },
+          "due_diligence_uplift": 0.25,
+          "capital_ratio_min": 0.09
+        },
+        "policySignedOffBy": "seed.policy.officer",
+        "policySignedOffAt": "2026-12-25T14:53:52.645Z",
+        "modelRiskSignedOffBy": "seed.model.risk",
+        "modelRiskSignedOffAt": "2026-12-25T14:53:52.645Z",
+        "createdBy": "seed",
+        "createdAt": "2026-12-25T14:53:52.645Z",
+        "basedOnVersion": 0,
+        "previewAckBy": null,
+        "previewAckAt": null,
+        "previewSha256": null,
+        "imported": false,
+        "fullySignedOff": true
+      },
+      {
+        "id": 20,
+        "code": "cbuae_ecra",
+        "type": "ECRA_MAPPING",
+        "jurisdiction": "AE-CBUAE",
+        "version": 1,
+        "effectiveFrom": "2026-01-01",
+        "active": true,
+        "payload": {
+          "corporate": {
+            "AAA_AA": 0.2,
+            "A": 0.5,
+            "BBB": 1.0,
+            "BB": 1.0,
+            "B_AND_BELOW": 1.5,
+            "UNRATED": 1.0
+          },
+          "bank": {
+            "AAA_AA": 0.2,
+            "A": 0.3,
+            "BBB": 0.5,
+            "BB": 1.0,
+            "B_AND_BELOW": 1.5,
+            "UNRATED": 0.4
+          },
+          "internal_grade_to_bucket": {
+            "AAA": "AAA_AA",
+            "AA": "AAA_AA",
+            "A": "A",
+            "BBB": "BBB",
+            "BB": "BB",
+            "B": "B_AND_BELOW",
+            "CCC": "B_AND_BELOW",
+            "CC": "B_AND_BELOW",
+            "C": "B_AND_BELOW",
+            "D": "B_AND_BELOW"
+          }
+        },
+        "policySignedOffBy": "seed.policy.officer",
+        "policySignedOffAt": "2026-12-25T14:53:52.648Z",
+        "modelRiskSignedOffBy": "seed.model.risk",
+        "modelRiskSignedOffAt": "2026-12-25T14:53:52.648Z",
+        "createdBy": "seed",
+        "createdAt": "2026-12-25T14:53:52.648Z",
+        "basedOnVersion": 0,
+        "previewAckBy": null,
+        "previewAckAt": null,
+        "previewSha256": null,
+        "imported": false,
+        "fullySignedOff": true
+      },
+      {
+        "id": 21,
+        "code": "cbuae_rating_pd",
+        "type": "RATING_PD_MAP",
+        "jurisdiction": "AE-CBUAE",
+        "version": 1,
+        "effectiveFrom": "2026-01-01",
+        "active": true,
+        "payload": {
+          "AAA": 0.0003,
+          "AA": 0.0005,
+          "A": 0.001,
+          "BBB": 0.003,
+          "BB": 0.01,
+          "B": 0.035,
+          "CCC": 0.12,
+          "CC": 0.25,
+          "C": 0.4,
+          "D": 1.0
+        },
+        "policySignedOffBy": "seed.policy.officer",
+        "policySignedOffAt": "2026-12-25T14:53:52.651Z",
+        "modelRiskSignedOffBy": "seed.model.risk",
+        "modelRiskSignedOffAt": "2026-12-25T14:53:52.651Z",
+        "createdBy": "seed",
+        "createdAt": "2026-12-25T14:53:52.651Z",
+        "basedOnVersion": 0,
+        "previewAckBy": null,
+        "previewAckAt": null,
+        "previewSha256": null,
+        "imported": false,
+        "fullySignedOff": true
+      },
+      {
+        "id": 23,
+        "code": "cbuae_lgd",
+        "type": "LGD_MAP",
+        "jurisdiction": "AE-CBUAE",
+        "version": 1,
+        "effectiveFrom": "2026-01-01",
+        "active": true,
+        "payload": {
+          "SENIOR_UNSECURED": 0.45,
+          "SENIOR_SECURED": 0.25,
+          "SUBORDINATED": 0.75,
+          "FULLY_COLLATERALISED": 0.15
+        },
+        "policySignedOffBy": "seed.policy.officer",
+        "policySignedOffAt": "2026-12-25T14:53:52.663Z",
+        "modelRiskSignedOffBy": "seed.model.risk",
+        "modelRiskSignedOffAt": "2026-12-25T14:53:52.663Z",
+        "createdBy": "seed",
+        "createdAt": "2026-12-25T14:53:52.663Z",
+        "basedOnVersion": 0,
+        "previewAckBy": null,
+        "previewAckAt": null,
+        "previewSha256": null,
+        "imported": false,
+        "fullySignedOff": true
+      },
+      {
+        "id": 24,
+        "code": "ifrs_9_sicr_v1",
+        "type": "PROVISIONING",
+        "jurisdiction": "AE-CBUAE",
+        "version": 1,
+        "effectiveFrom": "2026-01-01",
+        "active": true,
+        "payload": {
+          "sicr_dpd_stage2": 30,
+          "sicr_dpd_stage3": 90,
+          "sicr_notch_downgrade_stage2": 3,
+          "ecl_macro_overlay": 1.05,
+          "irac_provision_rates": {},
+          "reported_provision_policy": "ecl"
+        },
+        "policySignedOffBy": "seed.policy.officer",
+        "policySignedOffAt": "2026-12-25T14:53:52.665Z",
+        "modelRiskSignedOffBy": "seed.model.risk",
+        "modelRiskSignedOffAt": "2026-12-25T14:53:52.665Z",
+        "createdBy": "seed",
+        "createdAt": "2026-12-25T14:53:52.665Z",
+        "basedOnVersion": 0,
+        "previewAckBy": null,
+        "previewAckAt": null,
+        "previewSha256": null,
+        "imported": false,
+        "fullySignedOff": true
+      },
+      {
+        "id": 26,
+        "code": "cbuae_doa_matrix",
+        "type": "DOA_MATRIX",
+        "jurisdiction": "AE-CBUAE",
+        "version": 1,
+        "effectiveFrom": "2026-01-01",
+        "active": true,
+        "payload": {
+          "levels": [
+            {
+              "max_amount": 20000000.0,
+              "min_grade": "BBB",
+              "authority": "RM_HEAD",
+              "committee_label": "Regional/Zonal Office Credit Committee",
+              "composition": "DGM/GM-chaired \u2014 smaller wholesale limits, renewals"
+            },
+            {
+              "max_amount": 100000000.0,
+              "min_grade": "BB",
+              "authority": "CREDIT_OFFICER",
+              "committee_label": "Circle / FGM-level Credit Committee",
+              "composition": "GM/CGM-chaired \u2014 mid-corporate range"
+            },
+            {
+              "max_amount": 500000000.0,
+              "min_grade": "B",
+              "authority": "CREDIT_COMMITTEE",
+              "committee_label": "Head-Office Credit Approval Committee (HOCAC-I/II)",
+              "composition": "CGM/ED-chaired, with risk & finance \u2014 large corporate"
+            },
+            {
+              "max_amount": 1.7976931348623157e+308,
+              "min_grade": "D",
+              "authority": "BOARD_COMMITTEE",
+              "committee_label": "HOCAC-III / Management Committee of the Board / Board",
+              "composition": "MD & CEO-chaired, escalating to the Board \u2014 largest exposures"
+            }
+          ],
+          "deviation_escalates_one_level": true,
+          "below_hurdle_requires_escalation": true,
+          "hurdle_grade": "BB",
+          "committee_ladder": [
+            {
+              "tier": "Regional/Zonal Office Credit Committee",
+              "chair": "DGM/GM",
+              "span": "Smaller wholesale limits, renewals"
+            },
+            {
+              "tier": "Circle / FGM-level Credit Committee",
+              "chair": "GM/CGM",
+              "span": "Mid-corporate range"
+            },
+            {
+              "tier": "HOCAC-I",
+              "chair": "CGM, with risk & finance",
+              "span": "Large corporate, lower band"
+            },
+            {
+              "tier": "HOCAC-II",
+              "chair": "ED",
+              "span": "Large corporate, upper band"
+            },
+            {
+              "tier": "HOCAC-III",
+              "chair": "MD & CEO",
+              "span": "Largest within MD's delegated powers"
+            },
+            {
+              "tier": "Management Committee of the Board (MCB)",
+              "chair": "MD, EDs, directors",
+              "span": "Beyond MD's powers"
+            },
+            {
+              "tier": "Board / Board Credit Committee",
+              "chair": "Full board",
+              "span": "Policy, ratification, review of sanctions"
+            }
+          ],
+          "escalation_matrix": [
+            {
+              "trigger": "Quantum exceeds tier's DoP",
+              "escalates_to": "Next committee tier (the ladder above)"
+            },
+            {
+              "trigger": "Rating below hurdle / rating override",
+              "escalates_to": "One level above normal sanctioning tier + CRO concurrence"
+            },
+            {
+              "trigger": "Policy deviation (LTV, tenor, unsecured, pricing concession)",
+              "escalates_to": "Deviation grid \u2014 typically one tier up"
+            },
+            {
+              "trigger": "Group exposure nearing internal / LEF cap",
+              "escalates_to": "HOCAC-III / MCB with risk vetting"
+            },
+            {
+              "trigger": "Any sanction exercised",
+              "escalates_to": "Post-facto review by the next higher authority / MCB / Board"
+            }
+          ],
+          "lines_of_defence": {
+            "RM": "FIRST",
+            "RM_HEAD": "FIRST",
+            "ANALYST": "FIRST",
+            "CREDIT_OPS": "SECOND",
+            "CREDIT_OFFICER": "SECOND",
+            "CREDIT_COMMITTEE": "SECOND",
+            "CRO": "SECOND",
+            "COMPLIANCE": "SECOND",
+            "PORTFOLIO": "SECOND",
+            "LEGAL": "SECOND",
+            "CAD_OPS": "SECOND",
+            "BOARD_COMMITTEE": "OVERSIGHT"
+          }
+        },
+        "policySignedOffBy": "seed.policy.officer",
+        "policySignedOffAt": "2026-12-25T14:53:52.669Z",
+        "modelRiskSignedOffBy": "seed.model.risk",
+        "modelRiskSignedOffAt": "2026-12-25T14:53:52.669Z",
+        "createdBy": "seed",
+        "createdAt": "2026-12-25T14:53:52.670Z",
+        "basedOnVersion": 0,
+        "previewAckBy": null,
+        "previewAckAt": null,
+        "previewSha256": null,
+        "imported": false,
+        "fullySignedOff": true
+      },
+      {
+        "id": 31,
+        "code": "cbuae_concentration_limits",
+        "type": "CONCENTRATION_LIMITS",
+        "jurisdiction": "AE-CBUAE",
+        "version": 1,
+        "effectiveFrom": "2026-01-01",
+        "active": true,
+        "payload": {
+          "capital_base": 50000000000.0,
+          "watch_pct": 0.8,
+          "warning_pct": 0.9,
+          "capital_buffer_pct": 0.1,
+          "dimensions": {
+            "SINGLE_NAME": {
+              "basis": "CAPITAL",
+              "limitPct": 0.25
+            },
+            "GROUP": {
+              "basis": "CAPITAL",
+              "limitPct": 0.25
+            },
+            "SECTOR": {
+              "basis": "PORTFOLIO",
+              "limitPct": 0.2
+            },
+            "GEOGRAPHY": {
+              "basis": "PORTFOLIO",
+              "limitPct": 0.4
+            },
+            "INSTRUMENT": {
+              "basis": "PORTFOLIO",
+              "limitPct": 0.5
+            },
+            "DURATION_BUCKET": {
+              "basis": "PORTFOLIO",
+              "limitPct": 0.45
+            },
+            "RATING": {
+              "basis": "PORTFOLIO",
+              "limitPct": 0.35
+            },
+            "CURRENCY": {
+              "basis": "PORTFOLIO",
+              "limitPct": 0.6
+            },
+            "SECTOR_x_GEOGRAPHY": {
+              "basis": "PORTFOLIO",
+              "limitPct": 0.18
+            },
+            "RATING_x_SECTOR": {
+              "basis": "PORTFOLIO",
+              "limitPct": 0.12
+            }
+          },
+          "correlations": {
+            "INFRASTRUCTURE": {
+              "CONSTRUCTION": 0.8,
+              "STEEL": 0.7,
+              "POWER": 0.65,
+              "REAL_ESTATE": 0.55,
+              "MANUFACTURING": 0.45,
+              "LOGISTICS": 0.4,
+              "RETAIL": 0.2,
+              "TRADE": 0.2
+            },
+            "REAL_ESTATE": {
+              "CONSTRUCTION": 0.85,
+              "STEEL": 0.6,
+              "INFRASTRUCTURE": 0.55,
+              "MANUFACTURING": 0.35,
+              "RETAIL": 0.3,
+              "POWER": 0.3,
+              "LOGISTICS": 0.25,
+              "TRADE": 0.2
+            },
+            "MANUFACTURING": {
+              "STEEL": 0.65,
+              "LOGISTICS": 0.55,
+              "TRADE": 0.5,
+              "INFRASTRUCTURE": 0.45,
+              "CONSTRUCTION": 0.4,
+              "RETAIL": 0.4,
+              "POWER": 0.35,
+              "REAL_ESTATE": 0.35
+            },
+            "RETAIL": {
+              "TRADE": 0.75,
+              "LOGISTICS": 0.6,
+              "MANUFACTURING": 0.4,
+              "REAL_ESTATE": 0.3,
+              "INFRASTRUCTURE": 0.2
+            },
+            "TRADE": {
+              "RETAIL": 0.75,
+              "LOGISTICS": 0.65,
+              "MANUFACTURING": 0.5,
+              "INFRASTRUCTURE": 0.2
+            },
+            "LOGISTICS": {
+              "TRADE": 0.65,
+              "RETAIL": 0.6,
+              "MANUFACTURING": 0.55,
+              "INFRASTRUCTURE": 0.4
+            },
+            "STEEL": {
+              "INFRASTRUCTURE": 0.7,
+              "MANUFACTURING": 0.65,
+              "CONSTRUCTION": 0.65,
+              "REAL_ESTATE": 0.6,
+              "POWER": 0.45
+            },
+            "CONSTRUCTION": {
+              "REAL_ESTATE": 0.85,
+              "INFRASTRUCTURE": 0.8,
+              "STEEL": 0.65,
+              "MANUFACTURING": 0.4,
+              "POWER": 0.4
+            },
+            "POWER": {
+              "INFRASTRUCTURE": 0.65,
+              "STEEL": 0.45,
+              "CONSTRUCTION": 0.4,
+              "MANUFACTURING": 0.35,
+              "REAL_ESTATE": 0.3
+            }
+          }
+        },
+        "policySignedOffBy": "seed.policy.officer",
+        "policySignedOffAt": "2026-12-25T14:53:52.683Z",
+        "modelRiskSignedOffBy": "seed.model.risk",
+        "modelRiskSignedOffAt": "2026-12-25T14:53:52.683Z",
+        "createdBy": "seed",
+        "createdAt": "2026-12-25T14:53:52.684Z",
+        "basedOnVersion": 0,
+        "previewAckBy": null,
+        "previewAckAt": null,
+        "previewSha256": null,
+        "imported": false,
+        "fullySignedOff": true
+      },
+      {
+        "id": 32,
+        "code": "cbuae_pricing",
+        "type": "PRICING",
+        "jurisdiction": "AE-CBUAE",
+        "version": 1,
+        "effectiveFrom": "2026-01-01",
+        "active": true,
+        "payload": {
+          "hurdle_raroc": 0.135,
+          "cost_of_funds": 0.045,
+          "opex_rate": 0.011,
+          "target_capital_ratio": 0.12,
+          "min_spread": 0.005,
+          "exception_single_level_bps": 100,
+          "exception_two_level_bps": 200
+        },
+        "policySignedOffBy": "seed.policy.officer",
+        "policySignedOffAt": "2026-12-25T14:53:52.687Z",
+        "modelRiskSignedOffBy": "seed.model.risk",
+        "modelRiskSignedOffAt": "2026-12-25T14:53:52.687Z",
+        "createdBy": "seed",
+        "createdAt": "2026-12-25T14:53:52.687Z",
+        "basedOnVersion": 0,
+        "previewAckBy": null,
+        "previewAckAt": null,
+        "previewSha256": null,
+        "imported": false,
+        "fullySignedOff": true
+      }
+    ],
+    "masters_active_counts": {
+      "ACTOR_ROLE": 43,
+      "AI_GOVERNANCE": 22,
+      "GOVERNANCE_POSTURE": 1,
+      "FACILITY_MASTER": 17,
+      "COLLATERAL_MASTER": 5,
+      "COVENANT_LIBRARY": 6,
+      "CP_MASTER": 21,
+      "CHECKLIST_MASTER": 9,
+      "EWS_TRIGGER": 8,
+      "FTP_CURVE": 3,
+      "RAROC_PD_TERM_STRUCTURE": 1,
+      "RAROC_BENCHMARK": 2,
+      "DEDUP_RULES": 1,
+      "NEGATIVE_LIST": 4,
+      "MODEL_DEFINITION": 3,
+      "FINANCIAL_TEMPLATE": 4,
+      "PROJECTION_TEMPLATE": 1,
+      "ESG_BAND": 3,
+      "CODE_VALUE": 38,
+      "EXTERNAL_RATING_AGENCY": 3,
+      "VALUATION_AGENCY": 1,
+      "CHARGE_AGENCY": 2,
+      "EMAIL_TEMPLATE": 53
+    }
+  },
+  "suites": [
+    {
+      "suite": "e2e_cbs_writeback",
+      "exit_code": 0,
+      "duration_sec": 131.78,
+      "passed": 173,
+      "failed": 0,
+      "tally_source": "summary_line",
+      "stdout_tail": "== 14. the governed record is re-read on every claim (cut-off, one global line, schema) ==\n  PASS  14 each endpoint's row was posted once and is PENDING (a 500) with backoff\n  PASS  14a a cut-off moved later over a queued row HOLDS it: HELD BEFORE_DELIVER_FROM, nothing posted, audited\n  PASS  14a ...and coverage reads it BEFORE_DELIVER_FROM, naming the held delivery (not PENDING / HELD)\n  PASS  14b two ACTIVE lines of one code hold its row: HELD RECORD_AMBIGUOUS naming both lines, nothing posted\n  PASS  14b ...and coverage reads the code ENDPOINT_INVALID with the same reason (one line, neither picked)\n  PASS  14c an ACTIVE record whose stored payload fails the schema holds its row: HELD RECORD_INVALID naming the rule, nothing posted\n  PASS  14c ...and coverage reads it ENDPOINT_INVALID (the record fails its schema)\n  PASS  14b2 a single ACTIVE line on a jurisdiction holds it too (RECORD_AMBIGUOUS: on jurisdiction IN-RBI)\n  PASS  14d once resolved each held row resumes by itself: posted again (same key, same bytes) and ACKED\n\n== 15. never a silent drop: config-service down mid-pass, portfolio killed during a post ==\n  PASS  15a with config-service down a pass RAN with registryRead false and sends nothing\n  PASS  15a ...CBS_REGISTRY_UNAVAILABLE is on the trail (SYSTEM) and no delivery row changed\n  PASS  15a ...and coverage is 502 CBS_REGISTRY_UNAVAILABLE (never NOT_CONFIGURED)\n  PASS  15b once config-service is back the next pass delivers it (ACKED on its second post)\n  PASS  15c the killed post is on record: PENDING under its lease, attempt 1 IN_FLIGHT (sent, its answer never recorded)\n  PASS  15d inside the lease a pass posts nothing again\n  PASS  15e after the lease the next claim records attempt 1 OUTCOME_UNKNOWN, then posts attempt 2 with the same key and bytes: ACKED, the counter and the history agree\n  PASS  15e ...the lost attempt is audited (CBS_DELIVERY_ATTEMPTED, OUTCOME_UNKNOWN, SYSTEM)\n\n== 16. a second portfolio instance on the same database: an answer after the lease, an acknowledged post whose mark is lost, a mark that fails ==\n  PASS  16a while instance 1's post waits for its answer, instance 2's claim after the (planted) lease expiry records attempt 1 OUTCOME_UNKNOWN and, it being the last allowed (maxAttempts 1), FAILS the row; nothing posted again\n  PASS  16a ...the ACK that arrives after that never overwrites the OUTCOME_UNKNOWN: one attempt, still OUTCOME_UNKNOWN, its reason LATE_ANSWER ACKED, the answer's HTTP status, sha256 and evidence kept on the row; the delivery still FAILED with the reason it had\n  PASS  16a ...and named on the delivery view: lateAnswers [attempt 1, ACKED, decisive] with the evidence document, which holds the bytes the row names (cbs-answer-<id>-1.json)\n  PASS  16a ...and audited once (SYSTEM): CBS_DELIVERY_LATE_ANSWER, answer ACKED, the delivery left FAILED, naming a person's requeue as the remedy\n  PASS  16a ...the remedy is a person's requeue: posted again with the same key and bytes and ACKED, the late answer still on attempt 1\n  PASS  16b instance 2's claim after the lease, the record disabled meanwhile, records attempt 1 OUTCOME_UNKNOWN and HOLDS the row at its last allowed attempt\n  PASS  16b ...the late ACK is kept on the row (still OUTCOME_UNKNOWN, LATE_ANSWER ACKED, named in lateAnswers); the row still HELD\n  PASS  16b ...released, the next claim posts nothing beyond maxAttempts: FAILED after its 1 attempt, naming the late answer it did not apply; one post in all\n  PASS  16c an ACK decides the row while instance 2's post is under way; instance 2 is killed before its mark: ACKED, attempt 1 IN_FLIGHT, the ACK attempt 2\n  PASS  16c ...inside the longest lease a pass leaves the IN_FLIGHT row alone (its mark could still come)\n  PASS  16c ...after it a pass records the lost post OUTCOME_UNKNOWN and leaves the delivery exactly as the ACK set it\n  PASS  16c ...audited once (SYSTEM, OUTCOME_UNKNOWN, status ACKED, statusUnchanged); a further pass changes nothing\n  PASS  16d a mark that fails after the answer was stored leaves the row PENDING with attempt 1 IN_FLIGHT, which names the stored answer (its evidence document, sha256 and HTTP status), nothing of it applied\n  PASS  16d ...the next claim after the lease records it OUTCOME_UNKNOWN still naming that document (row, reason and audit), then posts the same key once more: ACKED\n\n== 13. Q6: one CBS_DELIVERY_FAILED notice per failure state, to loan operations ==\n  PASS  13a each failure state gave exactly one notice (dedupe cbs:<id>:<status>:<attempt>), enqueued, no applicant leg; an ACKED or retrying delivery none\n  PASS  13a2 a requeued delivery refused again is noticed again: two REFUSED notices, attempts 1 and 2 in the dedupe key\n  PASS  13b a NACK through the acknowledgement ingest is noticed too\n  PASS  13c the seeded template and route exist; the route names LOAN_OPS and no applicant leg\n\n== 11. the safety contract ==\n  PASS  11a exposures, ECL rows, limit trees and collaterals are byte-identical across every delivery act\n  PASS  11b every export batch (envelope text, record count, status) is byte-identical and still GENERATED\n  PASS  11c every CBS_* event is SYSTEM (only the requeue is HUMAN)\n  PASS  11d the trail names the enqueue, the attempt and the terminal status\n\n== e2e_cbs_writeback: 173 passed, 0 failed ==",
+      "fail_lines": [],
+      "ok": true
+    },
+    {
+      "suite": "e2e_hybrid_retrieval",
+      "exit_code": 0,
+      "duration_sec": 122.34,
+      "passed": 385,
+      "failed": 0,
+      "tally_source": "summary_line",
+      "stdout_tail": "  PASS  E depth non-vacuity: more than 6 dense candidates clear the floor unbounded, so the depth cut bites\n  PASS  E depth non-vacuity: the fused list differs with and without the cut\n  PASS  E depth non-vacuity: the BM25-rank-7 block is outside BM25's depth-6 candidate list but is a dense candidate\n  PASS  E DEAL_DOCUMENTS [candidateDepth 6]: APPLIED, the passages are the RRF twin's fused order\n  PASS  E DEAL_DOCUMENTS [candidateDepth 6]: every passage's retrievedBy, ranks, similarity and fusedScore equal the twins'\n  PASS  E DEAL_DOCUMENTS [candidateDepth 6]: dense block (embedded, skipped, candidates, floor, depth) equals the twin's\n  PASS  E DEAL_DOCUMENTS [candidateDepth 6]: fusion block is the policy's (RRF, k 60, weights 1.0 / 1.0) and retrieval.method ends with its methodLabel\n  PASS  E DEAL_DOCUMENTS [candidateDepth 6]: denseOnly counts the dense-only passages shown\n  PASS  E depth: the BM25-rank-7 block is shown, retrievedBy BOTH (gated, so never DENSE), with no BM25 candidate rank and coverage 0.5\n  PASS  E depth: denseOnly counts only ungated passages (the gated rank-7 block is not one)\n  PASS  E depth: the audit detail's denseOnly is the same count\n\n-- the ledger from C to L --\n  PASS  ledger non-vacuity: the cases between C and L drafted through the provider\n  PASS  ledger: during each of the 114 asks from C to L every provider request is a drafting capability's (the embedding never reaches the provider)\n  PASS  ledger: decision's model-call rows from C to L (84) equal the drafting requests (84), and every new row is a drafting capability's (no row per embedding)\n\n-- top K and the BM25 id tie-break (bundled, retrieval OFF) --\n  PASS  top-K [bundled, retrieval OFF] non-vacuity: the gated list is longer than K (9 > 6), and two byte-identical blocks tie exactly on BM25 score, both inside the top K\n  PASS  top-K [bundled, retrieval OFF]: the passages are exactly the twin's rank(...top 6), 6 of them, and no hybrid block in the response, the persisted row or the audit detail\n  PASS  top-K [bundled, retrieval OFF]: the tied pair is in ascending id order\n  PASS  the seeded payload is restored and asserted\n\n-- M. nothing of record moves --\n  NOTE  the fixture books 0 exposure(s); the book reads are compared as they stand\n  PASS  M /portfolio/api/portfolio/exposures byte-identical\n  PASS  M /portfolio/api/portfolio/summary byte-identical\n  PASS  M figures/HLX-2026-FWMNPQ byte-identical\n  PASS  M figures/HLX-2026-NJSJNC byte-identical\n  PASS  M figures/HLX-2026-PB24RU byte-identical\n  PASS  M figures/HLX-2026-UFUHBW byte-identical\n  PASS  M historyRead/HLX-2026-FWMNPQ byte-identical\n  PASS  M historyRead/HLX-2026-NJSJNC byte-identical\n  PASS  M historyRead/HLX-2026-PB24RU byte-identical\n  PASS  M historyRead/HLX-2026-UFUHBW byte-identical\n  PASS  M library byte-identical\n  PASS  M masters byte-identical\n  PASS  M memory byte-identical\n  PASS  M memoryPassages byte-identical\n  PASS  M passages byte-identical\n  PASS  M ratingRead/HLX-2026-FWMNPQ byte-identical\n  PASS  M ratingRead/HLX-2026-NJSJNC byte-identical\n  PASS  M ratingRead/HLX-2026-PB24RU byte-identical\n  PASS  M ratingRead/HLX-2026-UFUHBW byte-identical\n  PASS  M rulePacks byte-identical\n  PASS  M a precedent read for the fixture deals (4 answered 200) carries no key containing a banned word\n\n(suite time 122 s)\n\n== e2e_hybrid_retrieval: 385 passed, 0 failed ==",
+      "fail_lines": [],
+      "ok": true
+    }
+  ],
+  "audit_samples": {
+    "config": {
+      "total_events": 176,
+      "actor_types": {
+        "SYSTEM": 176
+      },
+      "top_events": [
+        [
+          "MASTER_SEEDED",
+          156
+        ],
+        [
+          "RULEPACK_SEEDED",
+          20
+        ]
+      ]
+    },
+    "counterparty": {
+      "total_events": 0,
+      "actor_types": {},
+      "top_events": []
+    },
+    "origination": {
+      "total_events": 0,
+      "actor_types": {},
+      "top_events": []
+    },
+    "risk": {
+      "total_events": 0,
+      "actor_types": {},
+      "top_events": []
+    },
+    "decision": {
+      "total_events": 0,
+      "actor_types": {},
+      "top_events": []
+    },
+    "portfolio": {
+      "total_events": 0,
+      "actor_types": {},
+      "top_events": []
+    },
+    "limit": {
+      "total_events": 0,
+      "actor_types": {},
+      "top_events": []
+    },
+    "workflow": {
+      "total_events": 0,
+      "actor_types": {},
+      "top_events": []
+    }
+  }
+}

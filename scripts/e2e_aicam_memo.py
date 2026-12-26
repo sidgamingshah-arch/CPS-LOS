@@ -11,8 +11,8 @@ than its last editor) approves. Only approved, still-fresh narrative reaches a c
   B. FIGURES PACKAGE (both branches): read-only and repeatable; every figure resolves byte-for-byte at its
      own endpoint + JSON pointer; displays follow the exact-decimal rule from an INDEPENDENT unit table (a
      template ratio CPS does not define, fin-mfg's ASSET_TURNOVER, is unit NUMBER — a plain number, no 'x');
-     twelve figure sections (Theme A5 added limits existing / proposed / aggregate and projections vs actuals; D2 added
-     account conduct),
+     fifteen figure sections (Theme A5 added limits existing / proposed / aggregate and projections vs actuals; D2 added
+     account conduct; U1 lane b added the assessment of record, the prior deal's conditions and projection validation),
      each row equal to its package figure; the text lists the value first.
   C. FIGURE-CHECK VECTORS (both branches): the deterministic number check, through the read-only API.
   OFFLINE (module down): a memo request is 502 naming the built-in drafter; nothing is persisted; the
@@ -296,11 +296,16 @@ for s in secs:
     for r in s["rows"] or []:
         if dumps(r["value"]) != dumps(byfig[r["figureKey"]]["value"]) or r["display"] not in s["markdown"]:
             bad.append((s["key"], r["figureKey"]))
-check("twelve figure sections (Theme A5: cps.limits, cps.projections_vs_actuals; D2: cps.account_conduct); every "
-      "row equals its package figure and is printed in the section",
-      len(secs) == 12 and {"cps.limits", "cps.projections_vs_actuals", "cps.account_conduct"} <= {s["key"] for s in secs}
-      and not bad,
-      (len(secs), bad[:5]))
+FIGURE_SECTION_KEYS = {"cps.key_facts", "cps.facilities", "cps.pricing", "cps.financials", "cps.rating",
+                       "cps.capital", "cps.collateral", "cps.covenants", "cps.routing", "cps.limits",
+                       "cps.projections_vs_actuals", "cps.account_conduct",
+                       # U1 lane b: the renewal pack's three CPS-only sections, always present
+                       "cps.assessment", "cps.prior_conditions", "cps.projection_validation"}
+check("exactly the fifteen figure sections (Theme A5: cps.limits, cps.projections_vs_actuals; D2: cps.account_conduct; "
+      "U1 lane b: cps.assessment, cps.prior_conditions, cps.projection_validation); every row equals its package figure "
+      "and is printed in the section",
+      len(secs) == 15 and {s["key"] for s in secs} == FIGURE_SECTION_KEYS and not bad,
+      (len(secs), sorted({s["key"] for s in secs} ^ FIGURE_SECTION_KEYS), bad[:5]))
 fig_lines = [ln for ln in pk["text"].splitlines() if re.search(r"\d", ln)][:12]
 for want in ("Revenue INR 6,840,000,000.", "EBITDA INR 1,340,000,000.", "Total debt INR 2,180,000,000.",
              "Interest expense INR 210,000,000."):
@@ -432,7 +437,9 @@ else:
     SKIPPED = {"p1_glcms_facts", "p1_group_credit_appetite", "p1_relationship_economics",
                "p1_financials_at_a_glance", "p2_risk_rating", "p2_cashflow_projections",
                "p2_banking_relationships", "p1_recommendation", "p1_signoff", "p2_policy_exceptions",
-               "p3_attachments", "p2_account_conduct"}
+               "p3_attachments", "p2_account_conduct",
+               # U1 lane b: rendered by CPS (cps.assessment, cps.prior_conditions)
+               "p2_assessed_limits", "p2_prior_conditions"}
     check("the module echoes CPS's package and text hashes",
           ack.get("package_sha256") == memo["packageSha256"] and ack.get("text_sha256") == memo["packageTextSha256"], ack)
     check("the module skipped exactly CPS's list", set(ack.get("skipped") or []) == SKIPPED, ack.get("skipped"))
@@ -443,7 +450,8 @@ else:
                                                     for c in ("p1_glcms_facts", "p1_group_credit_appetite",
                                                               "p1_relationship_economics", "p1_financials_at_a_glance",
                                                               "p2_risk_rating", "p2_cashflow_projections",
-                                                              "p2_account_conduct")))
+                                                              "p2_account_conduct", "p2_assessed_limits",
+                                                              "p2_prior_conditions")))
     drafted = [s for s in run["sections"] if s.get("kind") == "initial" and s.get("status") == "complete"]
     check("every drafted section carries the module's own model record",
           drafted and all("drafted_offline" in (s.get("cps") or {}) for s in drafted), [s["section_code"] for s in drafted][:5])
@@ -456,11 +464,17 @@ else:
 
     print("-- N3. the memo view")
     chips = [s["sourceChip"] for s in memo["sections"]]
-    check("26 template sections plus 5 CPS-only (Theme A5: the proposed facilities moved beside cps.limits)",
-          len(memo["sections"]) == 31, len(memo["sections"]))
-    check("7 CPS_FIGURES + 5 CPS-only, 14 narrative, 5 not imported (A5: projections rendered; D2: conduct rendered)",
-          chips.count("CPS_FIGURES") == 12 and chips.count("AICAM_NARRATIVE") == 14 and chips.count("NOT_IMPORTED") == 5,
+    check("28 template sections plus 8 CPS-only (Theme A5: the proposed facilities moved beside cps.limits; U1 lane b: "
+          "the assessment, the prior deal's conditions and projection validation)",
+          len(memo["sections"]) == 36, len(memo["sections"]))
+    check("7 CPS_FIGURES + 8 CPS-only, 14 narrative, 7 not imported (A5: projections rendered; D2: conduct rendered; "
+          "U1 lane b: assessed limits and prior conditions skipped at the module, their content the CPS-only sections)",
+          chips.count("CPS_FIGURES") == 15 and chips.count("AICAM_NARRATIVE") == 14 and chips.count("NOT_IMPORTED") == 7,
           (chips.count("CPS_FIGURES"), chips.count("AICAM_NARRATIVE"), chips.count("NOT_IMPORTED")))
+    shown = [s["figureSection"]["key"] for s in memo["sections"] if s.get("figureSection")]
+    check("no figure section is listed twice in the memo view (U1 lane b: the assessment and the prior deal's "
+          "conditions appear once, as CPS-only sections)", len(shown) == len(set(shown))
+          and shown.count("cps.assessment") == 1 and shown.count("cps.prior_conditions") == 1, shown)
     pk_secs = {s["key"]: s for s in pk["figureSections"]}
     bad = [s["sectionCode"] for s in memo["sections"] if s["sourceChip"] == "CPS_FIGURES"
            and (not s.get("figureSection") or s["figureSection"]["markdown"] != pk_secs[s["figureSection"]["key"]]["markdown"])]

@@ -39,6 +39,13 @@ public class CopilotService {
 
     private static final Pattern DEAL_REF = Pattern.compile("HLX-\\d{4}-[A-Z0-9]{6}", Pattern.CASE_INSENSITIVE);
 
+    /**
+     * What a deal reference reads as to the keyword rules: one character that is neither a letter nor a space, so
+     * the words on either side are not joined and no needle that ends on a space ("top ", "stage ", "fi ") is
+     * completed by it.
+     */
+    private static final String REF_MARK = "#";
+
     private static final List<String> ACTION_PHRASES = List.of(
             "approve this", "approve the", "please approve", "go ahead and approve", "reject this", "decline this",
             "override the rating", "override rating", "override to", "change the grade", "change the rating",
@@ -90,7 +97,10 @@ public class CopilotService {
         governance.enforce(com.helix.common.governance.AiCapability.COPILOT, null);
         Role role = PersonaScope.roleOf(persona);
         List<String> scope = PersonaScope.scopeOf(role);
-        String q = req.question() == null ? "" : req.question().toLowerCase(Locale.ROOT);
+        // Every keyword rule below (the action guardrail, intent detection, the book-wide reading, the queue /
+        // segment / glossary choices) reads q, the question without its deal references; the reference itself is
+        // resolved from the original question (resolveRef, the one-case check in 1c).
+        String q = keywordText(req.question());
         String ref = resolveRef(req);
 
         // 1) Guardrail: never execute credit-consequential actions.
@@ -733,7 +743,7 @@ public class CopilotService {
 
     private Composed portfolio() {
         Map<String, Object> s = up.portfolioSummary();
-        Map<String, Object> conc = up.concentration("IN-RBI");
+        Map<String, Object> conc = up.concentration(com.helix.common.deployment.DeploymentDefaults.jurisdiction());
         if (s == null) return Composed.of("Couldn't retrieve the portfolio summary.", false, List.of());
         // portfolio-service states the totals in ONE currency under a named basis (SINGLE_CURRENCY / FX_CONVERTED
         // at limit-service's governed FX), or not at all (FX_UNAVAILABLE). A legacy upstream that names no basis
@@ -873,7 +883,7 @@ public class CopilotService {
     }
 
     private Composed concentrationDim() {
-        Map<String, Object> c = up.concentrationMulti("IN-RBI", true);
+        Map<String, Object> c = up.concentrationMulti(com.helix.common.deployment.DeploymentDefaults.jurisdiction(), true);
         if (c == null) return Composed.of("Couldn't retrieve the concentration view.", false, List.of());
         List<Map<String, Object>> dims = list(c, "dimensions");
         String top = dims.stream()
@@ -2009,6 +2019,22 @@ public class CopilotService {
     private boolean has(String q, String... needles) {
         for (String n : needles) if (q.contains(n)) return true;
         return false;
+    }
+
+    /**
+     * The question as the keyword rules read it: lowercased, each deal reference replaced by {@link #REF_MARK}.
+     * A reference's last six characters are random letters and digits (helix-common {@code References}), so they
+     * can spell a keyword ("KYC", "CDD", "PD", "HIT", "ECL", "EWS", "DOA", "UBO", "PEP", "RWA", "HHI", "TAT", "CAD",
+     * "MER", "SME"...). Read raw, "Summarise HLX-2026-KYC0D1" was a KYC question, refused for an analyst, and
+     * "HLX-2026-00BOOK this week" read as "book this". Replacing a reference can only remove a match that the
+     * reference's own characters made: a needle the person's words spell is still there. The copilot resolves no
+     * other reference shape, so only the deal reference is replaced. The instruction scan ({@code PromptSafety})
+     * and the model prompt keep the original question: a reference can neither complete a directive nor needs
+     * hiding from the model, and removing it could break a directive the person wrote around it.
+     */
+    static String keywordText(String question) {
+        if (question == null) return "";
+        return DEAL_REF.matcher(question).replaceAll(REF_MARK).toLowerCase(Locale.ROOT);
     }
 
     private String resolveRef(AskRequest req) {

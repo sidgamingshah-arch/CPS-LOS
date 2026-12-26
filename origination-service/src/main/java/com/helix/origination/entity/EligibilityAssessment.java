@@ -17,7 +17,7 @@ import java.time.Instant;
 import java.util.Map;
 
 /**
- * One APPEND-ONLY eligibility row (BDB H.1): an evaluation of an application against the
+ * One APPEND-ONLY eligibility row (H.1): an evaluation of an application against the
  * ELIGIBILITY_POLICY records (stage EVALUATION), or a named person's override of the SOFT
  * exceptions of one evaluation (stage OVERRIDE, {@code overrideOfId} naming it). Rows are never
  * updated; a later evaluation is a new row.

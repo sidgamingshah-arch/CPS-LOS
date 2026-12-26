@@ -63,7 +63,7 @@ public class LifecycleNoticeService {
     public static final String NOTICE_FAILED = "LIFECYCLE_NOTICE_FAILED";
     public static final String NOTICE_DELIVERED_LATE = "LIFECYCLE_NOTICE_DELIVERED_LATE";
     public static final String NOTICE_NO_INTERNAL = "LIFECYCLE_NOTICE_NO_INTERNAL";
-    /** Theme O: the applicant leg was sent in the default language although the preference names another. */
+    /** Theme O: the applicant leg was sent in the shipped language although the leg was decided against another. */
     public static final String NOTICE_LANGUAGE_FALLBACK = "LIFECYCLE_NOTICE_LANGUAGE_FALLBACK";
     /** {{customerReasonText}} as the renderer reads it: whitespace inside the braces allowed. */
     private static final java.util.regex.Pattern REASON_PLACEHOLDER = java.util.regex.Pattern.compile("\\{\\{\\s*customerReasonText\\s*\\}\\}");
@@ -78,7 +78,7 @@ public class LifecycleNoticeService {
     private final ObjectProvider<NoticeMasterReader> masters;
     private final ObjectProvider<LifecycleNoticeEnricher> enrichers;
     private final ObjectProvider<NotificationTemplateResolver> resolver;
-    /** BDB H.4: the optional applicant-leg holds (none declared = nothing is ever held, byte-identical). */
+    /** H.4: the optional applicant-leg holds (none declared = nothing is ever held, byte-identical). */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private java.util.List<ApplicantNoticeGate> applicantGates = List.of();
     /** The applicant outcome prefix of a notice whose applicant legs are held for a person's release. */
@@ -283,8 +283,9 @@ public class LifecycleNoticeService {
 
     /**
      * Theme O: the language the applicant legs are sent in, decided in {@link #resolve} (outside every transaction).
-     * {@code language} null = the default language, exactly as before; then {@code fallback} states why a language the
-     * preference named was not used (null when the preference named none, or named the default). Otherwise
+     * {@code templateKey} null = the shipped language's unsuffixed template, exactly as before; then {@code fallback}
+     * states why the language the leg was decided against (the preference's, else the governed default) was not used
+     * (null when that language is the shipped one). Otherwise
      * {@code templateKey} is the language's {@code <EVENT>_APPLICANT_<LANG>} template (read and found active) and
      * {@code customerReasonText} the reason text in that language (null when the notice carries no reason code).
      */
@@ -400,7 +401,7 @@ public class LifecycleNoticeService {
         if (vars.get("addressedRoles") instanceof List<?> extra) {
             for (Object o : extra) if (o != null && !String.valueOf(o).isBlank()) roles.add(String.valueOf(o).strip());
         }
-        // BDB H.4: a declared gate may HOLD the applicant legs (never the internal notice) until a person releases
+        // H.4: a declared gate may HOLD the applicant legs (never the internal notice) until a person releases
         // them. Consulted only when there is a leg to send; a gate that cannot decide throws (retried, never sent).
         boolean held = false;
         if (!releasing && !legs.isEmpty() && applicantGates != null) {
@@ -414,24 +415,28 @@ public class LifecycleNoticeService {
             }
         }
         // Theme O: the legs' language, decided here (masters are HTTP reads) and only when a leg names another one.
-        LegLanguage legLanguage = legs.isEmpty() || preferredLanguage == null ? LegLanguage.DEFAULT
-                : legLanguage(m, n, preferredLanguage, codes);
+        LegLanguage legLanguage = legs.isEmpty() ? LegLanguage.DEFAULT
+                : legLanguage(m, n, preferredLanguage != null ? preferredLanguage : m.defaultLanguageCode(), codes);
         return new Plan(vars, List.copyOf(roles), List.copyOf(recipients), cpRef, legs, applicantOutcome, held,
                 legLanguage);
     }
 
     /**
-     * Theme O: the language the applicant is told in. The preference's language is used only when it is an ACTIVE,
-     * non-default {@code LANGUAGE}, its {@code <EVENT>_APPLICANT_<LANG>} template resolves, and every reason code on
-     * the notice states {@code customerTexts.<lang>}; otherwise the legs go in the default language exactly as before,
-     * with the reason stated. A notice never mixes languages. An unreadable LANGUAGE master throws (retried).
+     * Theme O: the language the applicant is told in. {@code code} (the preference's language, else the governed
+     * default) is used only when it is an ACTIVE {@code LANGUAGE} other than the shipped one, its
+     * {@code <EVENT>_APPLICANT_<LANG>} template resolves, and every reason code on the notice states
+     * {@code customerTexts.<lang>}; otherwise the legs go in the shipped language exactly as before, with the reason
+     * stated. A notice never mixes languages. An unreadable LANGUAGE master throws (retried).
      */
     private LegLanguage legLanguage(NoticeMasterReader m, LifecycleNotice n, String code, List<String> codes) {
+        // The shipped language is the code's own text: decided before any LANGUAGE lookup, so a deployment holding no
+        // `en` record (or no default) still sends the shipped wording with no fallback note, as before week 4.
+        if (com.helix.common.lang.ShippedLanguage.is(code)) return LegLanguage.DEFAULT;
         Optional<NoticeMasterReader.Language> read = m.language(code);
         if (read == null) throw new IllegalStateException("config-service LANGUAGE could not be read");
         if (read.isEmpty()) return LegLanguage.fallback("'" + code + "' is not an active Language");
         NoticeMasterReader.Language lang = read.get();
-        if (lang.isDefault()) return LegLanguage.DEFAULT;
+        if (com.helix.common.lang.ShippedLanguage.is(lang.code())) return LegLanguage.DEFAULT;
         List<String> missing = new ArrayList<>();
         String templateKey = n.getEventType() + "_APPLICANT_" + lang.code().toUpperCase(java.util.Locale.ROOT);
         NotificationTemplateResolver t = resolver.getIfAvailable();
@@ -530,9 +535,13 @@ public class LifecycleNoticeService {
         if (applicantTemplateResolves && inLanguage) {
             plan = plan.withApplicantOutcome(plan.applicantOutcome() + "; language: " + lang.language());
         } else if (applicantTemplateResolves && lang.fallback() != null) {
-            plan = plan.withApplicantOutcome(plan.applicantOutcome() + "; language fallback: " + lang.fallback());
-            stamp(cur, NOTICE_LANGUAGE_FALLBACK, ("%s notice for %s: the applicant was told in the default language — %s")
-                    .formatted(cur.getEventType(), cur.getSubjectRef(), lang.fallback()));
+            // A fallback leg is the unsuffixed <EVENT>_APPLICANT template: the SHIPPED language's text, whatever the
+            // governed default is (after a default-language switch the two differ), so the record names the shipped one.
+            plan = plan.withApplicantOutcome(plan.applicantOutcome() + "; language fallback: " + lang.fallback()
+                    + "; language: " + com.helix.common.lang.ShippedLanguage.CODE);
+            stamp(cur, NOTICE_LANGUAGE_FALLBACK, ("%s notice for %s: the applicant was told in the shipped language (%s) — %s")
+                    .formatted(cur.getEventType(), cur.getSubjectRef(), com.helix.common.lang.ShippedLanguage.CODE,
+                            lang.fallback()));
         }
         return plan;
     }
@@ -547,7 +556,7 @@ public class LifecycleNoticeService {
     }
 
     /**
-     * BDB H.4: sends the HELD applicant legs of one ENQUEUED notice, once a named person released them (the owning
+     * H.4: sends the HELD applicant legs of one ENQUEUED notice, once a named person released them (the owning
      * service checks who may and records the release BEFORE calling this). Never inside a transaction: the facts are
      * re-resolved (the gate is not consulted), then one short transaction re-checks the row is still HELD, enqueues the
      * legs (idempotent per channel) and states {@code RELEASED by <who>: <channels>}. A notice not yet delivered is left

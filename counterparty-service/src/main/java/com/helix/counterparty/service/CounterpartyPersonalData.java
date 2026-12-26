@@ -18,6 +18,10 @@ import java.util.Map;
 @Component
 public class CounterpartyPersonalData implements PersonalDataCatalog {
 
+    /** U4 lane e: a person's consumer-bureau reports (the report rows, and the hub records they pin). */
+    public static final String INDIVIDUAL_BUREAU_CHECKS = "INDIVIDUAL_BUREAU_CHECKS";
+    public static final String INDIVIDUAL_BUREAU_REPORTS = "INDIVIDUAL_BUREAU_REPORTS";
+
     static final String ENDED = "lifecycle_status IN ('CLOSED', 'DROPPED', 'DISCARDED')";
 
     @Override
@@ -130,6 +134,126 @@ public class CounterpartyPersonalData implements PersonalDataCatalog {
                         + "at rest); the role, its counterparty and its dates stay",
                 "SELECT r.id AS dp_id, r2.counterparty_ref AS dp_ref FROM individual_roles r"
                         + " JOIN individual_roles r2 ON r2.individual_id = r.individual_id");
-        return List.of(ids, ubo, individuals, idv, roles);
+        // Theme P (week 4): decisions on absorption candidates. The only personal content is the dismiss / reopen reason
+        // (free text, encrypted at rest); a LINKED row names a person, matched by THEIR reference only. A row with no
+        // person follows its counterparty's relationship; a row naming a person follows the person's last relationship.
+        Map<String, String> absAnon = new LinkedHashMap<>();
+        absAnon.put("reason", "[ANONYMISED]");
+        Map<String, String> absMatch = new LinkedHashMap<>();
+        absMatch.put("INDIVIDUAL_REF", "individual_id = (SELECT i.id FROM individuals i WHERE i.reference = ?)");
+        String cpNotLive = "NOT EXISTS (SELECT 1 FROM counterparties c WHERE c.id = individual_absorptions.counterparty_id"
+                + " AND (c.lifecycle_status IS NULL OR c.lifecycle_status NOT IN ('CLOSED', 'DROPPED', 'DISCARDED')))";
+        Category absorptions = new Category(DataProtectionSeeds.INDIVIDUAL_ABSORPTIONS,
+                "Absorption decisions on people named elsewhere", "individual_absorptions", "id", null,
+                List.of("source_kind", "outcome", "application_ref", "reason", "decided_by", "decided_at"),
+                absAnon, "CASE WHEN individual_absorptions.individual_id IS NULL THEN (SELECT coalesce(c.last_activity_at,"
+                        + " c.updated_at, c.created_at) FROM counterparties c WHERE c.id = individual_absorptions.counterparty_id)"
+                        + " ELSE " + lastRelationship.formatted("a2.decided_at",
+                        "individual_absorptions a2 WHERE a2.id = individual_absorptions.id", "individual_absorptions.individual_id",
+                        "individual_absorptions.individual_id") + " END",
+                "((individual_absorptions.individual_id IS NULL AND " + cpNotLive + ") OR (individual_absorptions.individual_id"
+                        + " IS NOT NULL AND " + noLiveLink.formatted("individual_absorptions.individual_id") + "))",
+                "coalesce((SELECT i.reference FROM individuals i WHERE i.id = individual_absorptions.individual_id),"
+                        + " (SELECT c.reference FROM counterparties c WHERE c.id = individual_absorptions.counterparty_id))",
+                absMatch, false,
+                "Each decision to link, dismiss or reopen a person named in a profile, the UBO graph or a deal (the dismiss /"
+                        + " reopen reason, encrypted at rest); the source kind, outcome and dates stay",
+                "SELECT a.id AS dp_id, c.reference AS dp_ref FROM individual_absorptions a"
+                        + " JOIN counterparties c ON c.id = a.counterparty_id"
+                        + " UNION ALL SELECT a.id AS dp_id, r.counterparty_ref AS dp_ref FROM individual_absorptions a"
+                        + " JOIN individual_roles r ON r.individual_id = a.individual_id");
+        // Theme P (week 4, P2a): per-person screenings. The masked subject is the only personal content (the last three
+        // characters of the name the hub's call log holds); the result, counts, record pins and dates stay. The hits
+        // themselves are the counterparty's screening hits (outside this catalog, as before).
+        Map<String, String> scrAnon = new LinkedHashMap<>();
+        scrAnon.put("subject_masked", "[ANONYMISED]");
+        scrAnon.put("identity_fingerprint", null);
+        Map<String, String> scrMatch = new LinkedHashMap<>();
+        scrMatch.put("INDIVIDUAL_REF", "individual_ref = ?");
+        Category screenings = new Category(DataProtectionSeeds.INDIVIDUAL_SCREENINGS,
+                "Screenings of individuals", "individual_screenings", "id", null,
+                List.of("individual_ref", "counterparty_ref", "domain", "subject_masked", "result", "match_count",
+                        "outcome", "recorded_at"),
+                scrAnon, lastRelationship.formatted("s2.recorded_at",
+                        "individual_screenings s2 WHERE s2.id = individual_screenings.id", "individual_screenings.individual_id",
+                        "individual_screenings.individual_id"), noLiveLink.formatted("individual_screenings.individual_id"),
+                "individual_ref", scrMatch, false,
+                "Each person's sanctions / PEP screenings on a counterparty (the masked subject the call log holds); the "
+                        + "result, hit count, record pins and dates stay",
+                "SELECT s.id AS dp_id, r.counterparty_ref AS dp_ref FROM individual_screenings s"
+                        + " JOIN individual_roles r ON r.individual_id = s.individual_id");
+        // Week U3 (lane d): the Account Aggregator consent register. The customer's AA handle is encrypted at rest and
+        // exported MASKED only (an export shows an encrypted column decrypted, so the clear column and its index are never
+        // on the export list); the consent's terms, its CONSENT_RECORD pin and its status stay as records of record.
+        Map<String, String> aaAnon = new LinkedHashMap<>();
+        aaAnon.put("customer_handle", "[ANONYMISED]");
+        aaAnon.put("customer_handle_masked", "[ANONYMISED]");
+        aaAnon.put("customer_handle_index", null);
+        Map<String, String> aaMatch = new LinkedHashMap<>();
+        aaMatch.put("COUNTERPARTY_REF", "counterparty_ref = ?");
+        Category aaConsents = new Category(DataProtectionSeeds.AA_CONSENTS, "Account Aggregator consents", "aa_consents",
+                "id", null, List.of("reference", "counterparty_ref", "aa_provider_code", "consent_handle",
+                        "customer_handle_masked", "purpose_code", "fi_types", "data_from", "data_to", "consent_start",
+                        "consent_expiry", "fetch_type", "frequency_unit", "frequency_value", "consent_record_key", "status",
+                        "registered_at"), aaAnon,
+                "(SELECT coalesce(c.last_activity_at, c.updated_at, c.created_at) FROM counterparties c WHERE c.reference = aa_consents.counterparty_ref)",
+                "(SELECT c.lifecycle_status FROM counterparties c WHERE c.reference = aa_consents.counterparty_ref) IN ('CLOSED', 'DROPPED', 'DISCARDED')",
+                "counterparty_ref", aaMatch, false,
+                "The Account Aggregator consents registered for a counterparty (the customer's AA handle, encrypted at rest "
+                        + "and shown masked); the terms, the CONSENT_RECORD pin and the status stay");
+        // U4 lane e: a person's consumer-bureau reports. The row pins the masked ID and copies the report's facts; both
+        // are anonymised like an ID&V check's, and the result status, record pins, consent pin and dates stay.
+        Map<String, String> burAnon = new LinkedHashMap<>();
+        burAnon.put("facts", "{}");
+        burAnon.put("subject_masked", "[ANONYMISED]");
+        burAnon.put("identity_fingerprint", null);
+        Map<String, String> burMatch = new LinkedHashMap<>();
+        burMatch.put("INDIVIDUAL_REF", "individual_ref = ?");
+        Category bureauChecks = new Category(INDIVIDUAL_BUREAU_CHECKS,
+                "Consumer-bureau reports on individuals", "individual_bureau_checks", "id", null,
+                List.of("individual_ref", "counterparty_ref", "domain", "result_status", "as_of", "subject_masked", "facts",
+                        "evidence_stored_doc_id", "recorded_at"),
+                burAnon, lastRelationship.formatted("b2.recorded_at",
+                        "individual_bureau_checks b2 WHERE b2.id = individual_bureau_checks.id",
+                        "individual_bureau_checks.individual_id", "individual_bureau_checks.individual_id"),
+                noLiveLink.formatted("individual_bureau_checks.individual_id"),
+                "individual_ref", burMatch, false,
+                "Each person's consumer-bureau reports on a counterparty (the masked ID the call log holds, the report's "
+                        + "facts); the result status, record pins, consent pin and dates stay",
+                "SELECT b.id AS dp_id, r.counterparty_ref AS dp_ref FROM individual_bureau_checks b"
+                        + " JOIN individual_roles r ON r.individual_id = b.individual_id");
+        // ...and the hub's own landed records of those reports (subject_kind INDIVIDUAL), matched through the report row
+        // that pins them. A record no report row pins (STALE or UNATTRIBUTABLE after it landed) follows its counterparty
+        // reference, as the absorptions category's rows with no person do.
+        String burPerson = "(SELECT b.individual_id FROM individual_bureau_checks b WHERE b.hub_record_id = external_data_records.id)";
+        String repCpClock = "(SELECT coalesce(c.last_activity_at, c.updated_at, c.created_at) FROM counterparties c"
+                + " WHERE c.reference = external_data_records.counterparty_ref)";
+        String repCpNotLive = "NOT EXISTS (SELECT 1 FROM counterparties c WHERE c.reference = external_data_records.counterparty_ref"
+                + " AND (c.lifecycle_status IS NULL OR c.lifecycle_status NOT IN ('CLOSED', 'DROPPED', 'DISCARDED')))";
+        Map<String, String> repAnon = new LinkedHashMap<>();
+        repAnon.put("data", "{}");
+        repAnon.put("summary", "{}");
+        repAnon.put("subject_masked", "[ANONYMISED]");
+        Map<String, String> repMatch = new LinkedHashMap<>();
+        repMatch.put("INDIVIDUAL_REF", "id IN (SELECT b.hub_record_id FROM individual_bureau_checks b WHERE b.individual_ref = ?)");
+        Category bureauReports = new Category(INDIVIDUAL_BUREAU_REPORTS,
+                "Consumer-bureau records of individuals held by the external data hub", "external_data_records", "id",
+                "subject_kind = 'INDIVIDUAL'",
+                List.of("counterparty_ref", "domain", "provider_code", "result_status", "subject_masked", "data",
+                        "fetched_at"),
+                repAnon, "CASE WHEN " + burPerson + " IS NULL THEN " + repCpClock + " ELSE "
+                        + lastRelationship.formatted("x2.fetched_at",
+                        "external_data_records x2 WHERE x2.id = external_data_records.id", burPerson, burPerson) + " END",
+                "((" + burPerson + " IS NULL AND " + repCpNotLive + ") OR (" + burPerson + " IS NOT NULL AND "
+                        + noLiveLink.formatted(burPerson) + "))",
+                "coalesce((SELECT b.individual_ref FROM individual_bureau_checks b WHERE b.hub_record_id = external_data_records.id),"
+                        + " external_data_records.counterparty_ref)",
+                repMatch, false,
+                "The hub's landed consumer-bureau records of a person (the masked ID, the report's data and summary); the "
+                        + "domain, provider, result status, pins and dates stay",
+                "SELECT x.id AS dp_id, x.counterparty_ref AS dp_ref FROM external_data_records x WHERE x.subject_kind = 'INDIVIDUAL'"
+                        + " UNION ALL SELECT b.hub_record_id AS dp_id, r.counterparty_ref AS dp_ref FROM individual_bureau_checks b"
+                        + " JOIN individual_roles r ON r.individual_id = b.individual_id");
+        return List.of(ids, ubo, individuals, idv, roles, absorptions, screenings, aaConsents, bureauChecks, bureauReports);
     }
 }

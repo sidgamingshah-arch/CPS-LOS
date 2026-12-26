@@ -1,0 +1,7 @@
+apiVersion: v2
+name: helix
+description: The Kubernetes reference of the Helix stack (docs/DEPLOYMENT-K8S.md), linted offline by scripts/check_deploy_templates.py --k8s.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.27.0-0"

@@ -14,6 +14,7 @@ import {
   BulkUpload, JsonDiff, masterDecision, PayloadEditor, PayloadView, RationaleBox, schemaFor, shapeOf,
 } from "../config-forms";
 import { CP_MASTER, CpMasterEditor, CpPendingQueue, CpScreensPreview } from "./CpMasterEditor";
+import LanguageDefaultSwitchPanel from "./language-default-switch";
 
 /**
  * Generic master-data admin (PRD Master-Data engine + maker-checker SoD).
@@ -61,20 +62,35 @@ const TYPES: MasterType[] = [
   { key: "COVENANT_LIBRARY", label: "Covenant library", family: "Facilities, Collateral & Covenants" },
   { key: "CHARGE_AGENCY", label: "Charge agencies", family: "Facilities, Collateral & Covenants" },
   { key: "VALUATION_AGENCY", label: "Valuation agencies", family: "Facilities, Collateral & Covenants" },
+  { key: "SERVICING_POLICY", label: "Servicing policy", family: "Facilities, Collateral & Covenants" },
+  { key: "GUARANTEE_SCHEME", label: "Guarantee schemes", family: "Facilities, Collateral & Covenants" },
 
   { key: CP_MASTER, label: "CP templates (pre-disbursement conditions)", family: "Documents, CAD & CAM" },
   { key: "CHECKLIST_MASTER", label: "Documentation checklist", family: "Documents, CAD & CAM" },
+  { key: "FILING_ENDPOINT", label: "Charge filing endpoints", family: "Documents, CAD & CAM",
+    note: "One global record per code (a record for a jurisdiction is refused): the registry kind (security-interest or companies registry), the jurisdictions and filing kinds it carries, the endpoint and its exact host, enabled, SYNC answers only, the timeout, attempts and backoff. Nothing is sent unless the record is approved and enabled AND its host is on the FILING egress channel; none ships, so filing is off." },
+  { key: "CHARGE_FILING_RULE", label: "Charge filing deadlines", family: "Documents, CAD & CAM",
+    note: "One global record per key (a record for a jurisdiction is refused): the registry kind, jurisdictions, filing kind, the days from the charge's creation date, the chargor legal forms and (optionally) collateral types it covers, and its source. Exactly one matching rule states a filing's due date; none or two leave it not stated. None ships." },
   { key: "DOC_TEMPLATE_MASTER", label: "Doc templates", family: "Documents, CAD & CAM" },
   { key: "TNC_MASTER", label: "T&C master", family: "Documents, CAD & CAM" },
+  { key: "DOC_CLAUSE_TEXT", label: "Document clause text", family: "Documents, CAD & CAM" },
+  { key: "DOCUMENT_LANGUAGE", label: "Document languages", family: "Documents, CAD & CAM" },
   { key: "PROPOSAL_FORMAT", label: "Proposal formats (CAM)", family: "Documents, CAD & CAM" },
   { key: "ANNEXURE_TYPE", label: "CAM annexure types", family: "Documents, CAD & CAM" },
   { key: "NOTING_TYPE", label: "Noting types", family: "Documents, CAD & CAM" },
+  { key: "ESIGN_POLICY", label: "E-sign policy", family: "Documents, CAD & CAM",
+    note: "One global record, key DEFAULT. Shipped OFF (enabled false, illustrative). Enabling e-sign waits for the bank's legal review. A provider is called only when its ESIGN_PROVIDER record is approved AND its exact host is on the ESIGN egress channel (HELIX_ESIGN_EGRESS_ALLOWED_HOSTS, or an LLM_EGRESS_ALLOWLIST record naming ESIGN). e-stamp is not built: stamp.enabled true is refused." },
+  { key: "ESIGN_PROVIDER", label: "E-sign providers", family: "Documents, CAD & CAM",
+    note: "None ships. One global record per provider code. A provider is called only when its record is approved, with a licence reference and an unexpired licence, AND its exact host is on the ESIGN egress channel; either alone sends nothing. Enabling e-sign waits for the bank's legal review. A credential is never a field here." },
+  { key: "OCR_LANGUAGES", label: "OCR languages (tesseract)", family: "Documents, CAD & CAM",
+    note: "One global record, key DEFAULT (a record for a jurisdiction is refused): languages, one to five ISO 639-1 codes from the closed list en, hi, mr, ne, bn, pa, gu, or, ta, te, kn, ml, ar, ur, fr, passed to tesseract in that order (en hi becomes eng+hin). Applied only when the OCR provider is tesseract. A record that is not valid is refused; active: false (as shipped) leaves tesseract on its own default language. While the list cannot be read, an image or PDF upload is refused and nothing is stored. Each listed language needs its traineddata on the OCR host." },
 
   { key: "MODEL_DEFINITION", label: "Scoring models (definitions)", family: "Rating & Scoring models" },
   { key: "AUTOSCORING_MAP", label: "Auto-scoring answer map (parameters ↔ module)", family: "Rating & Scoring models" },
   { key: "FINANCIAL_TEMPLATE", label: "Financial templates (charts of accounts)", family: "Rating & Scoring models" },
   { key: "PROJECTION_TEMPLATE", label: "Projection templates (proforma)", family: "Rating & Scoring models" },
   { key: "PROJECTION_SCENARIO_SET", label: "Projection scenario sets", family: "Rating & Scoring models" },
+  { key: "PROJECTION_VALIDATION_POLICY", label: "Projection validation policy (renewals)", family: "Rating & Scoring models" },
   { key: "SCORING_APPROVAL_POLICY", label: "Scoring approval policy", family: "Rating & Scoring models" },
   { key: "RATING_VALIDITY_POLICY", label: "Rating validity & review policy", family: "Rating & Scoring models" },
   { key: "RATING_MODIFIER_POLICY", label: "Rating modifier policy", family: "Rating & Scoring models" },
@@ -84,12 +100,16 @@ const TYPES: MasterType[] = [
   { key: "EXTERNAL_RATING_POLICY", label: "External rating selection policy", family: "Rating & Scoring models" },
   { key: "ESG_BAND", label: "ESG bands (model-driven options)", family: "Rating & Scoring models" },
   { key: "INDUSTRY_BENCHMARK", label: "Industry benchmarks", family: "Rating & Scoring models" },
+  { key: "INDUSTRY_OUTLOOK", label: "Industry outlook notes", family: "Rating & Scoring models",
+    note: "Sector notes a bank authors, each with its source, source date, outlook and review date, quoted verbatim by company and industry intelligence. None ships: with none in force the industry view says so." },
 
   { key: "BENCHMARK", label: "Floating-rate benchmarks", family: "Pricing & Funding" },
   { key: "PEER_PRICING", label: "Peer / benchmark pricing", family: "Pricing & Funding" },
   { key: "FTP_CURVE", label: "FTP curves", family: "Pricing & Funding" },
   { key: "FX_RATE", label: "FX rates", family: "Pricing & Funding" },
   { key: "SYNDICATION_FEE_MASTER", label: "Syndication fees", family: "Pricing & Funding" },
+  { key: "CHARGE_SCHEDULE", label: "Charges schedule (per facility)", family: "Pricing & Funding" },
+  { key: "TAX_RATE", label: "Tax rates (on charges)", family: "Pricing & Funding" },
   { key: "RAROC_BENCHMARK", label: "RAROC · benchmarks", family: "Pricing & Funding" },
   { key: "RAROC_FTP", label: "RAROC · FTP", family: "Pricing & Funding" },
   { key: "RAROC_CCF", label: "RAROC · CCF", family: "Pricing & Funding" },
@@ -97,7 +117,8 @@ const TYPES: MasterType[] = [
   { key: "RAROC_OPERATING_COST", label: "RAROC · operating cost", family: "Pricing & Funding" },
   { key: "RAROC_PD_TERM_STRUCTURE", label: "RAROC · PD term structure", family: "Pricing & Funding" },
 
-  { key: "EWS_TRIGGER", label: "EWS triggers", family: "Monitoring & EWS" },
+  { key: "EWS_TRIGGER", label: "EWS triggers", family: "Monitoring & EWS",
+    note: "A trigger keyed EXTERNAL_… names an externalDomain (NEWS or LITIGATION), a measure and amber / red bands, and raises an early-warning signal from the hub's landed record; the two shipped ones are off. Severity is the band's, never a score." },
   { key: "INACTIVITY_THRESHOLD", label: "Inactivity threshold", family: "Monitoring & EWS" },
   { key: "DRAFT_CLEANUP", label: "Draft cleanup policy", family: "Monitoring & EWS" },
   { key: "MONITORING_ARTIFACT_TYPE", label: "Monitoring artifact types", family: "Monitoring & EWS" },
@@ -107,23 +128,83 @@ const TYPES: MasterType[] = [
   { key: "ACTION_ROLE", label: "Action → role catalogue", family: "Workflow & RBAC" },
   { key: "ASSIGNMENT_POOL", label: "Assignment pools (work queues)", family: "Workflow & RBAC" },
   { key: "ROLE_WORKSPACE", label: "Role → workspace scope", family: "Workflow & RBAC" },
+  { key: "COMMITTEE_MEETING_POLICY", label: "Committee meeting policy", family: "Workflow & RBAC",
+    note: "One global record, key DEFAULT (a record for a jurisdiction is refused): the agenda cap a meeting pins when it opens, and the switch for the advisory minutes narrative (off as shipped). The quorum of each item stays the delegated-authority route's." },
   // P0-2b: no write path calls FieldAccessService.enforce and no screen reads fieldAccess.get, so this
   // master is configuration only — said here, where it is configured, not on every user's landing.
   { key: "FIELD_ACCESS", label: "Field access by role", family: "Workflow & RBAC",
     note: "Configuration only. Field-level visibility per role (read / write / hidden) is recorded here; the screens do not apply it yet, and server enforcement is not yet wired." },
   { key: "USER_HIERARCHY", label: "User hierarchy", family: "Workflow & RBAC" },
+  // Org hierarchy I (U1): the ordered org levels (labels renamed through NOMENCLATURE) and the org units. A deal's branch
+  // and a counterparty's home branch name a BRANCH-level unit; nothing routes, pools, lists or scopes on them yet.
+  { key: "ORG_STRUCTURE", label: "Org structure (levels)", family: "Workflow & RBAC",
+    note: "One record, DEFAULT: the ordered levels from head office down, BRANCH among them. A level in use keeps its position." },
+  { key: "ORG_UNIT", label: "Org units", family: "Workflow & RBAC",
+    note: "One record per unit: one head office, every other unit under an active parent one level up. Recorded on deals and counterparties only; nothing routes on it yet." },
   { key: "GOVERNANCE_POSTURE", label: "RBAC governance posture", family: "Workflow & RBAC" },
 
   { key: "EMAIL_TEMPLATE", label: "Email templates", family: "Notifications" },
   { key: "NOTIFICATION_ROUTE", label: "Notification routes", family: "Notifications" },
   { key: "APPLICANT_CHANNEL_PREFERENCE", label: "Applicant channel preference", family: "Notifications" },
   { key: "SLA_NOTICE_POLICY", label: "SLA notice policy", family: "Notifications" },
+  // U1e: types a seeder writes that had no catalogue entry (scripts/check_masters_catalogue.py keeps this list whole).
+  { key: "DECLINE_REASON", label: "Decline reason codes", family: "Workflow & RBAC",
+    note: "Optional codes a decider may give with a DECLINE; customerText is the wording an applicant is told." },
+  { key: "RETURN_REASON", label: "Send-back reason codes", family: "Workflow & RBAC",
+    note: "Optional codes given when a case is sent back to an earlier stage." },
+  { key: "AMENDMENT_REASON", label: "Amendment reason codes", family: "Workflow & RBAC",
+    note: "Optional codes given when a facility amendment is proposed." },
+  { key: "ELIGIBILITY_POLICY", label: "Eligibility policies", family: "Initiation, KYC & Screening",
+    note: "Deterministic eligibility rules per scheme; a policy that applies must be met before the deal can be routed." },
+  { key: "RATING_SYSTEM_OF_RECORD", label: "Rating system of record", family: "Rating & Scoring models",
+    note: "Per jurisdiction: whether Helix's own rating or the bank's rating system is the rating of record." },
+  { key: "INTERNAL_RATING_SYSTEM", label: "Bank rating system connection", family: "Rating & Scoring models",
+    note: "The bank's own rating system: its endpoint and how its grades map to the master scale." },
+  { key: "INTERNAL_RATING_FIELD_MAP", label: "Bank rating system field map", family: "Rating & Scoring models",
+    note: "Which deal fields are sent to the bank's rating system, and which of them are mandatory." },
+  { key: "ACCOUNT_CONDUCT_METRIC", label: "Account conduct metrics", family: "Monitoring & EWS",
+    note: "The account-conduct figures core banking may deliver; a figure under any other code is refused." },
+  { key: "AICAM_MEMO_POLICY", label: "AI CAM memo policy", family: "Documents, CAD & CAM",
+    note: "Whether a memo may be drafted while required documents are missing (off as shipped)." },
+  { key: "AICAM_SECTION_MAP", label: "AI CAM section map (override)", family: "Documents, CAD & CAM",
+    note: "Authored by the bank only; none ships. With no record the module's own section map applies." },
+  { key: "EVAL_ACCEPTANCE", label: "AI evaluation thresholds", family: "AI & Reporting",
+    note: "One record per evaluation metric; the evaluation harness reads its pass marks from here. Shipped values are illustrative." },
+  { key: "HYBRID_RETRIEVAL", label: "Hybrid retrieval", family: "AI & Reporting",
+    note: "Whether cited answers also rank passages with a local embedding, and how the two rankings are fused. Off as shipped." },
+  { key: "REPORT_INTEL_POLICY", label: "Third-party report thresholds", family: "Documents, CAD & CAM",
+    note: "Tolerances used when findings from valuation, legal and other third-party reports are compared." },
+  { key: "DOCUMENT_VALIDITY_RULE", label: "Document validity rules", family: "Documents, CAD & CAM",
+    note: "How long each document type stays valid after its date." },
+  { key: "TRANSLATION_GLOSSARY", label: "Translation glossary", family: "Documents, CAD & CAM",
+    note: "One record per language pair: renderings a machine translation must use." },
+  { key: "EXTERNAL_DATA_DOMAIN", label: "External data domains", family: "Initiation, KYC & Screening",
+    note: "Each kind of external data the hub can fetch, and how its answer lands." },
+  { key: "EXTERNAL_DATA_PROVIDER", label: "External data providers", family: "Initiation, KYC & Screening",
+    note: "A provider is called only when its record is approved and its host is on the data egress allow-list." },
+  { key: "EXTERNAL_DATA_ROUTING", label: "External data routing", family: "Initiation, KYC & Screening",
+    note: "The order in which providers are tried for each domain." },
+  { key: "AA_CONSENT_POLICY", label: "Account Aggregator consent policy", family: "Initiation, KYC & Screening",
+    note: "The purposes, FI types, fetch frequency and validity an Account Aggregator consent may state; off as shipped." },
+  { key: "OPPORTUNITY_SCORING", label: "Opportunity scoring", family: "Pricing & Funding",
+    note: "Weights behind the relationship manager's next-best-action list." },
+  { key: "LOGIN_POLICY", label: "Sign-in policy", family: "Workflow & RBAC",
+    note: "Lockout, throttle, session length and step-up for sign-in; an access-administrator control." },
+  { key: "PROCESSING_PURPOSE", label: "Personal data processing purposes", family: "Workflow & RBAC",
+    note: "Also shown on the Data Protection screen." },
+  { key: "RETENTION_RULE", label: "Personal data retention rules", family: "Workflow & RBAC",
+    note: "Also shown on the Data Protection screen. A rule never acts inside its own retention obligation." },
+  { key: "PII_MASKING_POLICY", label: "Personal data masking", family: "Workflow & RBAC",
+    note: "Which fields are masked on screen, and which roles see them unmasked." },
 
   { key: "AI_GOVERNANCE", label: "AI capability switches", family: "AI & Reporting" },
   // LLM_CONFIG carries the provider's encrypted credentials: it is listed so an administrator can
   // find where it lives, but its payload is never rendered or edited here.
   { key: "LLM_CONFIG", label: "LLM provider configuration", family: "AI & Reporting", linkOnly: true },
   { key: "REPORT_DEFINITION", label: "Saved report definitions", family: "AI & Reporting" },
+  { key: "DASHBOARD_DEFINITION", label: "Shared dashboards", family: "AI & Reporting", note: "A shared dashboard: title, optional description and 1 to 12 widgets (KPI, TABLE or BAR) over the governed report datasets, each with its dataset, dimensions, measures, filters, sort, limit and grid position. Every widget is run as its reader, inside the reader's own scope; a money measure is bound to one currency. A different person approves it; none ships. Author one in Dashboard Designer." },
+  { key: "NARRATIVE_METRIC_TERMS", label: "Narrative metric terms (figure attribution)", family: "AI & Reporting",
+    note: "One record, key DEFAULT: metrics {<figures-package key>: {terms: [words a narrative uses for it], rounding: decimal places}} and window (5–200 characters). A figure printed beside a term in an AI-drafted memo narrative must be that metric's value at its rounding, or the section is held for a person. Each term names one metric. It decides nothing and moves no figure." },
 
   { key: "CODE_VALUE", label: "Code values (dropdown domains)", family: "Reference / Generic" },
   { key: "FIELD_POLICY", label: "Field rules (labels, help, show / hide, required)", family: "Reference / Generic",
@@ -132,6 +213,8 @@ const TYPES: MasterType[] = [
     note: "Rename a term once and every screen follows: payload {term, label} — e.g. term \"Facility amount\", label \"Limit amount\" — with optional termPlural / labelPlural (\"Counterparties\" → \"Customers\"). Applied to form fields and hints, table headers, figures, key / value labels, page titles, tabs, the navigation and the server's field-rule messages, as a whole phrase in the matching case. active: false retires a rename. Buttons and running prose keep their wording." },
   { key: "BRANDING", label: "Branding (product name, logo, palette)", family: "Reference / Generic",
     note: "One record, key DEFAULT: productName (1–40), tagline (optional), palette {token: #rrggbb} over the Studio tokens page, canvas, ink, body, ocean-8, ocean-7, accent-ink, accent-quiet, brand-deep, brand-deep-line, hero-ink (every text pair must meet WCAG AA 4.5 : 1; the AI / human / deterministic lane colours are not brandable), and logo {dataUri, alt}: a stored PNG or JPEG data URI up to 8 KB and 16–256 px — never a link. Applied to the colours, the brand mark, the sign-in page and the browser title once approved by a second person; with no active record the shipped look stays. active: false retires it." },
+  { key: "JURISDICTION_AVAILABILITY", label: "Jurisdiction availability (offered at onboarding)", family: "Reference / Generic",
+    note: "One global record per jurisdiction profile, key the profile code (BH-CBB): payload exactly {onboarding: true | false}. A profile whose record says false is not offered on the onboarding screens; a profile with no record is offered. It blocks nothing at the API. Shipped: AE-CBUAE and BH-CBB false. No jurisdiction override (a jurisdiction is refused)." },
   { key: "LANGUAGE", label: "Languages (screen language and direction)", family: "Reference / Generic",
     note: "One record per language, key its ISO 639-1 code (en, ar): label, nativeLabel, direction ltr | rtl, script, default, active. Exactly one active language is the default and it cannot be retired. An rtl language lays every screen out right to left. Not the machine-translation target list (Translation languages)." },
   { key: "UI_TRANSLATION", label: "Screen translations", family: "Reference / Generic",
@@ -289,6 +372,7 @@ export default function Masters() {
         </>} />
 
       {focusNote && <Notice kind="warn">{focusNote}</Notice>}
+      {type === "LANGUAGE" && <LanguageDefaultSwitchPanel />}
 
       <Tabs active={tab} onChange={(k) => setTab(k as "records" | "pending")}
         tabs={[

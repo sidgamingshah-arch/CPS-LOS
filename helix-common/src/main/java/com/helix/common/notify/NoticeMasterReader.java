@@ -138,8 +138,25 @@ public class NoticeMasterReader {
     }
 
     /**
+     * Theme O week 4: the governed DEFAULT language's code — what a counterparty whose preference names no language is
+     * written to. The shipped language when no active record says it is the default (a deployment before LANGUAGE was
+     * seeded). Throws when the master cannot be read: the notice is retried, never sent in a guessed language.
+     */
+    public String defaultLanguageCode() {
+        List<Map<String, Object>> recs = records(LANGUAGE);
+        if (recs == null) throw new IllegalStateException("config-service LANGUAGE could not be read");
+        for (Map<String, Object> r : recs) {
+            if (!(r.get("payload") instanceof Map<?, ?> p)) continue;
+            if (Boolean.TRUE.equals(p.get("default")) && !Boolean.FALSE.equals(p.get("active"))) {
+                return String.valueOf(r.get("recordKey")).strip().toLowerCase(Locale.ROOT);
+            }
+        }
+        return com.helix.common.lang.ShippedLanguage.CODE;
+    }
+
+    /**
      * Theme O: the customer-facing text of a reason code in {@code language} ({@code customerTexts.<lang>}), empty when
-     * the governed list states none (or cannot be read — the caller then falls back to the default language).
+     * the governed list states none (or cannot be read — the caller then falls back to the shipped language).
      */
     public Optional<String> customerReasonText(String code, String language) {
         if (code == null || code.isBlank() || language == null || language.isBlank()) return Optional.empty();
@@ -154,7 +171,7 @@ public class NoticeMasterReader {
     }
 
     /**
-     * BDB H.4: a boolean flag of the event's NOTIFICATION_ROUTE payload (the jurisdiction's record, else the default
+     * H.4: a boolean flag of the event's NOTIFICATION_ROUTE payload (the jurisdiction's record, else the default
      * one): TRUE / FALSE when the record states it, {@code whenAbsent} when no record or no such key, and null when the
      * master cannot be read (the caller retries).
      */

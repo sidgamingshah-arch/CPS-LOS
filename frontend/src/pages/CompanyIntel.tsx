@@ -2,11 +2,12 @@
  * Company intelligence (F3) — counterparty-scoped.
  *
  *  - Company: the counterparty master, borrower profile, ownership graph, group, screening and news, external ratings,
- *    bureau, filings / charges / litigation (NOT STATED until the D3 connectors land), value chain and project
+ *    bureau, filings / charges / litigation (from the external data hub's MCA and LITIGATION domains: READ, NO RECORD,
+ *    STALE or NOT STATED with the hub's reason), value chain and project
  *    milestones. Every section names the read it was quoted from; a section Helix does not hold is NOT STATED with
  *    the reason — never a 0, never an estimate.
  *  - Industry: the sector's line in the book's concentration view, the early-warning signals on its booked exposures,
- *    the book's peer cohort and the sector guide AI CAM accepted.
+ *    the book's peer cohort, the sector guide AI CAM accepted and the bank's own INDUSTRY_OUTLOOK notes (quoted verbatim).
  *  - Narrative: AI-drafted ONLY from the numbered facts (each cited), advisory; a named person other than the requester
  *    confirms or rejects it. Nothing here moves a figure, a rating or a status.
  */
@@ -24,13 +25,52 @@ import {
 const CAPABILITY = CAPABILITY_CONTROLS["companyintel.narrative"];
 const RULE = "REVIEWER ≠ REQUESTER";
 
+const SECTION_LABEL: Record<string, string> = { READ: "READ", NO_RECORD: "NO RECORD", STALE: "STALE", NOT_STATED: "NOT STATED" };
+
+/** A gateway path a value was quoted from, as the section states it. */
+function SourcePath({ path }: { path: string }) {
+  return <span className="mono">{path}</span>;
+}
+
+/**
+ * The provider and landing of a section read from the external data hub (D3), when it states one, with the landed
+ * record's own path (`recordSource`): the section's `source` names the hub panel it was read through, which the
+ * litigation section replaces with the borrower profile's path when the profile states a suit.
+ */
+function HubProvenance({ sec }: { sec?: any }) {
+  if (!sec?.providerCode) return null;
+  return (
+    <KeyValue items={[["Provider", `${sec.providerName ?? sec.providerCode} (${sec.providerCode})`],
+      ["Licence", sec.licenceReference ?? "Not stated"], ["Fetched", sec.fetchedAt ?? "Not stated"],
+      ["Freshness", sec.freshness?.status ?? "Not stated"],
+      ...(sec.recordSource ? [["Record read from", <SourcePath path={sec.recordSource} />] as [string, React.ReactNode]] : [])]} />
+  );
+}
+
+/**
+ * Litigation quotes up to three reads: the hub's court-registry record (HubProvenance), the borrower profile
+ * (`profileSource`) and the news feed (the screening section's `newsSource`). Each value names its own; the registry's
+ * reason is shown beside its status when the section reads the profile instead (the section's notice is then hidden).
+ */
+function LitigationSources({ lit, newsSource }: { lit: any; newsSource?: string | null }) {
+  const items: [string, React.ReactNode][] = [
+    ["Stated in the borrower profile", lit.statedInProfile ?? "—"],
+  ];
+  if (lit.profileSource) items.push(["Borrower profile read from", <SourcePath path={lit.profileSource} />]);
+  const registry = SECTION_LABEL[lit.registry] ?? "Not stated";
+  items.push(["Court registry", lit.status === "READ" && lit.registry !== "READ" && lit.registryReason
+    ? `${registry}: ${lit.registryReason}` : registry]);
+  if ((lit.newsSignals ?? []).length > 0 && newsSource) items.push(["News signals read from", <SourcePath path={newsSource} />]);
+  return <KeyValue items={items} />;
+}
+
 function Section({ title, sec, children }: { title: string; sec?: any; children?: React.ReactNode }) {
   if (!sec) return null;
   return (
-    <Panel title={title} right={<StatusChip status={sec.status} label={sec.status === "READ" ? "READ" : "NOT STATED"} />}>
+    <Panel title={title} right={<StatusChip status={sec.status} label={SECTION_LABEL[sec.status] ?? "NOT STATED"} />}>
       <div className="stack">
         {sec.status !== "READ" && sec.reason && <Notice kind="info">{sec.reason}</Notice>}
-        {sec.status === "READ" && children}
+        {sec.status !== "NOT_STATED" && children}
         {sec.source && <span className="muted small">Read from <span className="mono">{sec.source}</span></span>}
       </div>
     </Panel>
@@ -100,10 +140,12 @@ function CompanyTab({ p }: { p: any }) {
           ]} />
       </Section>
       <Section title="Credit bureau" sec={p.bureau}><ValueView value={p.bureau?.facts} /></Section>
-      <Section title="Filings" sec={p.filings} />
-      <Section title="Charges" sec={p.charges} />
+      <Section title="Filings" sec={p.filings}><HubProvenance sec={p.filings} /><ValueView value={p.filings?.company} /></Section>
+      <Section title="Charges" sec={p.charges}><HubProvenance sec={p.charges} /><ValueView value={{ summary: p.charges?.summary, charges: p.charges?.charges }} /></Section>
       <Section title="Litigation" sec={p.litigation}>
-        <KeyValue items={[["Stated in the borrower profile", p.litigation?.statedInProfile ?? "—"], ["Court registry", "Not stated"]]} />
+        <LitigationSources lit={p.litigation ?? {}} newsSource={scr.newsSource} />
+        <HubProvenance sec={p.litigation} />
+        {p.litigation?.cases && <ValueView value={{ summary: p.litigation.summary, cases: p.litigation.cases }} />}
         {(p.litigation?.newsSignals ?? []).length > 0 && <ValueView value={p.litigation.newsSignals} />}
       </Section>
       <Section title="Value chain · named in the profile" sec={vc.named}>
@@ -198,6 +240,19 @@ function IndustryTab({ sector, jurisdiction, segment }: { sector?: string; juris
             ))}
             <span className="muted small">{d.aiCamGuide?.note}</span>
           </Section>
+          <Section title="Industry outlook notes" sec={d.industryOutlook}>
+            {(d.industryOutlook?.notes ?? []).map((n: any) => (
+              <Panel key={`${n.scope}-${n.noteCode}`} title={n.headline}
+                right={<>{n.reviewOverdue && <StatusChip status="OVERDUE" label="REVIEW OVERDUE" />} <StatusChip status={n.outlook} /></>}>
+                <ProvenanceBadge modelDrafted={n.modelDrafted} engineLabel="AUTHORED NOTE · QUOTED VERBATIM" />
+                <p>{n.text}</p>
+                <KeyValue items={[["Source", n.source], ["Source date", n.sourceDate], ["Scope", n.scope], ["Review by", n.reviewBy ?? "Not stated"]]} />
+              </Panel>
+            ))}
+          </Section>
+          {(d.industryOutlook?.held ?? []).map((h: any) => (
+            <Notice key={`${h.scope}-${h.noteCode}`} kind="warn">Note {h.noteCode} ({h.scope}) is held and not quoted: {(h.problems ?? []).join("; ")}</Notice>
+          ))}
           <Section title="AI CAM peer figures from signed memos" sec={d.aiCamPeers} />
         </>
       )}

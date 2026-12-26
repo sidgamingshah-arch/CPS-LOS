@@ -1,0 +1,83 @@
+{
+ "contract": "helix.perf.evaluate-golden/1",
+ "source": "evaluate() of scripts/perf_load_suite.py at the week-4 cut f1cd787bbb1109c941c5e1ac3e03d839a5098de4, run over each case's inputs",
+ "note": "statuses are [status, count] pairs (JSON object keys would turn the integer statuses into strings); a targets document here has no degradation block, so evaluate() must answer these gates byte for byte",
+ "cases": [
+  {"name": "nominal and peak within the bound", "correctnessOk": true,
+   "targets": {"classes": {"A": {"boundMs": 100}}, "percentiles": [90, 95]},
+   "levels": {"nominal": {"samples": {"A": [100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100]}, "statuses": [[200, 20]]}, "peak": {"samples": {"A": [150, 150, 150, 150, 150, 150, 150, 150, 150, 150, 150, 150, 150, 150, 150, 150, 150, 150, 150, 150]}, "statuses": [[200, 20]]}},
+   "gates": [
+    {"gate": "LATENCY", "level": "nominal", "class": "A", "percentile": 90, "valueMs": 100, "boundMs": 100, "ok": true, "detail": "p90 100 ms vs 100 ms"},
+    {"gate": "LATENCY", "level": "nominal", "class": "A", "percentile": 95, "valueMs": 100, "boundMs": 100, "ok": true, "detail": "p95 100 ms vs 100 ms"},
+    {"gate": "NO_5XX", "level": "nominal", "ok": true, "detail": "0 5xx"},
+    {"gate": "NO_UNEXPECTED_STATUS", "level": "nominal", "ok": true, "detail": "none"},
+    {"gate": "LATENCY", "level": "peak", "class": "A", "percentile": 90, "valueMs": 150, "boundMs": 100, "ok": false, "detail": "p90 150 ms vs 100 ms"},
+    {"gate": "LATENCY", "level": "peak", "class": "A", "percentile": 95, "valueMs": 150, "boundMs": 100, "ok": false, "detail": "p95 150 ms vs 100 ms"},
+    {"gate": "NO_5XX", "level": "peak", "ok": true, "detail": "0 5xx"},
+    {"gate": "NO_UNEXPECTED_STATUS", "level": "peak", "ok": true, "detail": "none"},
+    {"gate": "CORRECTNESS_UNDER_LOAD", "level": "after", "ok": true, "detail": "the compute fixtures' figures re-read equal the pre-run snapshot"}
+   ]},
+  {"name": "p95 over the bound, a 429, a moved figure", "correctnessOk": false,
+   "targets": {"classes": {"A": {"boundMs": 100}}, "percentiles": [90, 95]},
+   "levels": {"nominal": {"samples": {"A": [10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200]}, "statuses": [[200, 99], [429, 1]]}},
+   "gates": [
+    {"gate": "LATENCY", "level": "nominal", "class": "A", "percentile": 90, "valueMs": 10, "boundMs": 100, "ok": true, "detail": "p90 10 ms vs 100 ms"},
+    {"gate": "LATENCY", "level": "nominal", "class": "A", "percentile": 95, "valueMs": 200, "boundMs": 100, "ok": false, "detail": "p95 200 ms vs 100 ms"},
+    {"gate": "NO_5XX", "level": "nominal", "ok": true, "detail": "0 5xx"},
+    {"gate": "NO_UNEXPECTED_STATUS", "level": "nominal", "ok": false, "detail": "429: 1"},
+    {"gate": "CORRECTNESS_UNDER_LOAD", "level": "after", "ok": false, "detail": "a figure moved under load"}
+   ]},
+  {"name": "a 5xx", "correctnessOk": true,
+   "targets": {"classes": {"A": {"boundMs": 100}}, "percentiles": [90, 95]},
+   "levels": {"nominal": {"samples": {"A": [1]}, "statuses": [[200, 1], [503, 2]]}},
+   "gates": [
+    {"gate": "LATENCY", "level": "nominal", "class": "A", "percentile": 90, "valueMs": 1, "boundMs": 100, "ok": true, "detail": "p90 1 ms vs 100 ms"},
+    {"gate": "LATENCY", "level": "nominal", "class": "A", "percentile": 95, "valueMs": 1, "boundMs": 100, "ok": true, "detail": "p95 1 ms vs 100 ms"},
+    {"gate": "NO_5XX", "level": "nominal", "ok": false, "detail": "2 5xx"},
+    {"gate": "NO_UNEXPECTED_STATUS", "level": "nominal", "ok": false, "detail": "503: 2"},
+    {"gate": "CORRECTNESS_UNDER_LOAD", "level": "after", "ok": true, "detail": "the compute fixtures' figures re-read equal the pre-run snapshot"}
+   ]},
+  {"name": "no successful sample", "correctnessOk": true,
+   "targets": {"classes": {"A": {"boundMs": 100}}, "percentiles": [90, 95]},
+   "levels": {"nominal": {"samples": {}, "statuses": []}},
+   "gates": [
+    {"gate": "LATENCY", "level": "nominal", "class": "A", "percentile": 90, "valueMs": null, "boundMs": 100, "ok": false, "detail": "no successful sample"},
+    {"gate": "LATENCY", "level": "nominal", "class": "A", "percentile": 95, "valueMs": null, "boundMs": 100, "ok": false, "detail": "no successful sample"},
+    {"gate": "NO_5XX", "level": "nominal", "ok": true, "detail": "0 5xx"},
+    {"gate": "NO_UNEXPECTED_STATUS", "level": "nominal", "ok": true, "detail": "none"},
+    {"gate": "CORRECTNESS_UNDER_LOAD", "level": "after", "ok": true, "detail": "the compute fixtures' figures re-read equal the pre-run snapshot"}
+   ]},
+  {"name": "a connection error (status 0)", "correctnessOk": true,
+   "targets": {"classes": {"A": {"boundMs": 100}}, "percentiles": [90, 95]},
+   "levels": {"nominal": {"samples": {"A": [1]}, "statuses": [[200, 1], [0, 1]]}},
+   "gates": [
+    {"gate": "LATENCY", "level": "nominal", "class": "A", "percentile": 90, "valueMs": 1, "boundMs": 100, "ok": true, "detail": "p90 1 ms vs 100 ms"},
+    {"gate": "LATENCY", "level": "nominal", "class": "A", "percentile": 95, "valueMs": 1, "boundMs": 100, "ok": true, "detail": "p95 1 ms vs 100 ms"},
+    {"gate": "NO_5XX", "level": "nominal", "ok": true, "detail": "0 5xx"},
+    {"gate": "NO_UNEXPECTED_STATUS", "level": "nominal", "ok": false, "detail": "0: 1"},
+    {"gate": "CORRECTNESS_UNDER_LOAD", "level": "after", "ok": true, "detail": "the compute fixtures' figures re-read equal the pre-run snapshot"}
+   ]},
+  {"name": "two classes, three percentiles, mixed statuses", "correctnessOk": true,
+   "targets": {"classes": {"A": {"boundMs": 100}, "B": {"boundMs": 50}}, "percentiles": [50, 90, 95]},
+   "levels": {"nominal": {"samples": {"A": [5, 15, 25, 35, 45, 55, 65, 75, 85, 95, 105, 115], "B": [10, 20, 30, 40, 60]}, "statuses": [[200, 17], [404, 2], [500, 1]]}, "peak": {"samples": {"A": [12.5, 99.4, 100.6, 250], "B": []}, "statuses": [[200, 4], [0, 3], [502, 1]]}},
+   "gates": [
+    {"gate": "LATENCY", "level": "nominal", "class": "A", "percentile": 50, "valueMs": 55, "boundMs": 100, "ok": true, "detail": "p50 55 ms vs 100 ms"},
+    {"gate": "LATENCY", "level": "nominal", "class": "A", "percentile": 90, "valueMs": 105, "boundMs": 100, "ok": false, "detail": "p90 105 ms vs 100 ms"},
+    {"gate": "LATENCY", "level": "nominal", "class": "A", "percentile": 95, "valueMs": 115, "boundMs": 100, "ok": false, "detail": "p95 115 ms vs 100 ms"},
+    {"gate": "LATENCY", "level": "nominal", "class": "B", "percentile": 50, "valueMs": 30, "boundMs": 50, "ok": true, "detail": "p50 30 ms vs 50 ms"},
+    {"gate": "LATENCY", "level": "nominal", "class": "B", "percentile": 90, "valueMs": 60, "boundMs": 50, "ok": false, "detail": "p90 60 ms vs 50 ms"},
+    {"gate": "LATENCY", "level": "nominal", "class": "B", "percentile": 95, "valueMs": 60, "boundMs": 50, "ok": false, "detail": "p95 60 ms vs 50 ms"},
+    {"gate": "NO_5XX", "level": "nominal", "ok": false, "detail": "1 5xx"},
+    {"gate": "NO_UNEXPECTED_STATUS", "level": "nominal", "ok": false, "detail": "404: 2, 500: 1"},
+    {"gate": "LATENCY", "level": "peak", "class": "A", "percentile": 50, "valueMs": 99.4, "boundMs": 100, "ok": true, "detail": "p50 99 ms vs 100 ms"},
+    {"gate": "LATENCY", "level": "peak", "class": "A", "percentile": 90, "valueMs": 250, "boundMs": 100, "ok": false, "detail": "p90 250 ms vs 100 ms"},
+    {"gate": "LATENCY", "level": "peak", "class": "A", "percentile": 95, "valueMs": 250, "boundMs": 100, "ok": false, "detail": "p95 250 ms vs 100 ms"},
+    {"gate": "LATENCY", "level": "peak", "class": "B", "percentile": 50, "valueMs": null, "boundMs": 50, "ok": false, "detail": "no successful sample"},
+    {"gate": "LATENCY", "level": "peak", "class": "B", "percentile": 90, "valueMs": null, "boundMs": 50, "ok": false, "detail": "no successful sample"},
+    {"gate": "LATENCY", "level": "peak", "class": "B", "percentile": 95, "valueMs": null, "boundMs": 50, "ok": false, "detail": "no successful sample"},
+    {"gate": "NO_5XX", "level": "peak", "ok": false, "detail": "1 5xx"},
+    {"gate": "NO_UNEXPECTED_STATUS", "level": "peak", "ok": false, "detail": "0: 3, 502: 1"},
+    {"gate": "CORRECTNESS_UNDER_LOAD", "level": "after", "ok": true, "detail": "the compute fixtures' figures re-read equal the pre-run snapshot"}
+   ]}
+ ]
+}

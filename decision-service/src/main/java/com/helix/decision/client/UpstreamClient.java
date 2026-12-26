@@ -115,7 +115,8 @@ public class UpstreamClient {
      */
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record PricingDto(double recommendedRate, double raroc, double hurdleRaroc, boolean belowHurdle,
-                             Long id, String createdAt, String acceptedBy, String acceptedAt) {
+                             Long id, String createdAt, String acceptedBy, String acceptedAt,
+                             Map<String, Object> detail) {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -381,7 +382,7 @@ public class UpstreamClient {
         }
     }
 
-    /** BDB H.1: origination's eligibility verdict (read-only, evaluated afresh). 404 passes through, else 502. */
+    /** H.1: origination's eligibility verdict (read-only, evaluated afresh). 404 passes through, else 502. */
     @SuppressWarnings("unchecked")
     public Map<String, Object> eligibilityVerdict(String reference) {
         try {
@@ -426,11 +427,125 @@ public class UpstreamClient {
         }
     }
 
+    /**
+     * A risk-service read that keeps the HTTP status (U1 lane b, the renewal figures sections): {@code status} 200
+     * with the body verbatim, the upstream's own status with its reason ({@link UpstreamErrors#reason}) for any other
+     * answer, or -1 when risk-service did not answer. Never throws: each caller states the gap as NOT_STATED.
+     */
+    public record StatusRead(int status, com.fasterxml.jackson.databind.JsonNode body, String reason) {
+        public boolean ok() {
+            return status == 200 && body != null && !body.isNull();
+        }
+    }
+
+    public StatusRead riskRead(String uri, Object... vars) {
+        try {
+            com.fasterxml.jackson.databind.JsonNode b = risk.get().uri(uri, vars).retrieve()
+                    .body(com.fasterxml.jackson.databind.JsonNode.class);
+            return new StatusRead(200, b, b == null || b.isNull() ? "risk-service answered with no body" : null);
+        } catch (Exception e) {
+            return new StatusRead(status(e), null, UpstreamErrors.reason("risk-service", e));
+        }
+    }
+
     public RiskSummaryDto riskSummary(String reference) {
         try {
             return risk.get().uri("/api/risk/{ref}", reference).retrieve().body(RiskSummaryDto.class);
         } catch (Exception e) {
             throw readFailure("risk-service", "risk summary for " + reference, e);
+        }
+    }
+
+    /** Theme T3: one pricing concession (risk-service {@code PricingException}) as the Sharia pins read it. */
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    public record ConcessionDto(Long id, String status, Double proposedRate, String decidedAt) {
+    }
+
+    /**
+     * Theme T3: the deal's pricing concessions, read STRICTLY ({@code GET /api/risk/{ref}/pricing/exception}): an
+     * outage is the 502 naming it, never "no concession" (a Sharia pin is never read as unmoved on doubt).
+     */
+    public List<ConcessionDto> pricingConcessions(String reference) {
+        try {
+            ConcessionDto[] out = risk.get().uri("/api/risk/{ref}/pricing/exception", reference).retrieve()
+                    .body(ConcessionDto[].class);
+            return out == null ? List.of() : List.of(out);
+        } catch (Exception e) {
+            throw readFailure("risk-service", "pricing concessions for " + reference, e);
+        }
+    }
+
+    /** Theme T6: one confirmed Islamic contract term of record (today a Musharaka's profit-sharing ratio). */
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    public record IslamicTermDto(Long id, Long facilityId, String facilityRef, String contract, String termKey,
+                                 java.math.BigDecimal bankShare, java.math.BigDecimal customerShare,
+                                 Long sourceDocumentId, String sourceSha256, String confirmedBy, String confirmedAt) {
+    }
+
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    public record IslamicTermsDto(String applicationReference, List<IslamicTermDto> termsOfRecord) {
+    }
+
+    /**
+     * Theme T6: the deal's confirmed Islamic contract terms of record, read STRICTLY
+     * ({@code GET /api/applications/{ref}/islamic-terms}): an outage is the 502 naming it, never "no term" (a Sharia pin
+     * is never read as unmoved on doubt).
+     */
+    public List<IslamicTermDto> islamicTerms(String reference) {
+        try {
+            IslamicTermsDto out = origination.get().uri("/api/applications/{ref}/islamic-terms", reference).retrieve()
+                    .body(IslamicTermsDto.class);
+            return out == null || out.termsOfRecord() == null ? List.of() : out.termsOfRecord();
+        } catch (Exception e) {
+            throw readFailure("origination-service", "Islamic contract terms for " + reference, e);
+        }
+    }
+
+    /** U4c: one guarantee cover of record (a CONFIRMED cover on a facility still on the deal, amount and currency as is). */
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    public record GuaranteeCoverDto(Long id, Long facilityId, String facilityRef, String schemeCode, Integer schemeVersion,
+                                    java.math.BigDecimal amount, String currency, String excludedReason) {
+    }
+
+    /** U4c: a confirmed cover origination no longer counts (its facility moved or was removed), with its reason. */
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    public record ExcludedCoverDto(Long id, Long facilityId, String facilityRef, String schemeCode, Integer schemeVersion,
+                                   String reason, String detail) {
+    }
+
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    public record GuaranteeCoversDto(String applicationReference, List<GuaranteeCoverDto> coversOfRecord,
+                                     List<ExcludedCoverDto> excluded) {
+    }
+
+    /**
+     * U4c: the deal's guarantee covers of record, read STRICTLY (an outage is 502, never "no cover"), only when a
+     * PERCENT_OF_COVER charge schedule is in force.
+     */
+    public List<GuaranteeCoverDto> guaranteeCovers(String reference) {
+        try {
+            GuaranteeCoversDto out = origination.get().uri("/api/applications/{ref}/guarantee-covers", reference)
+                    .retrieve().body(GuaranteeCoversDto.class);
+            if (out == null) throw new IllegalStateException("an empty answer");
+            // Covers of record first; an excluded cover is returned with no amount and its reason, so a fee schedule
+            // naming its scheme shows a NOT_STATED line rather than silently dropping the fee.
+            List<GuaranteeCoverDto> all = new java.util.ArrayList<>();
+            if (out.coversOfRecord() != null) {
+                for (GuaranteeCoverDto c : out.coversOfRecord()) {
+                    all.add(new GuaranteeCoverDto(c.id(), c.facilityId(), c.facilityRef(), c.schemeCode(),
+                            c.schemeVersion(), c.amount(), c.currency(), null));
+                }
+            }
+            if (out.excluded() != null) {
+                for (ExcludedCoverDto x : out.excluded()) {
+                    all.add(new GuaranteeCoverDto(x.id(), x.facilityId(), x.facilityRef(), x.schemeCode(),
+                            x.schemeVersion(), null, null,
+                            (x.reason() == null ? "EXCLUDED" : x.reason()) + (x.detail() == null ? "" : ": " + x.detail())));
+                }
+            }
+            return all;
+        } catch (Exception e) {
+            throw readFailure("origination-service", "guarantee covers for " + reference, e);
         }
     }
 
@@ -612,7 +727,8 @@ public class UpstreamClient {
     public record LoanApplicationRefDto(String reference, String counterpartyRef,
                                         String counterpartyName, String status,
                                         String createdAt, Double requestedAmount, String currency,
-                                        String statusBasis, Long statusDecisionId, String statusAttributedTo) {
+                                        String statusBasis, Long statusDecisionId, String statusAttributedTo,
+                                        String branchCode) {
     }
 
     /**

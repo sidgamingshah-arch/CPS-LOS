@@ -3,12 +3,16 @@
 Air-gapped deployment self-check (G2, docs/DEPLOYMENT-AIR-GAPPED.md). Reports, check by check, whether a deployment's
 configuration lets anything leave the bank's network:
 
-  EGRESS_*        every boot egress allow-list (LLM / OCR / SCAN / DATA) names only loopback or a declared internal host
+  EGRESS_*        every boot egress allow-list (LLM / OCR / SCAN / DATA / CBS / BROKER / FILING / ESIGN) names only loopback
+                  or a declared internal host
   LLM_BASE_URL    the model is `none`, or an OpenAI-compatible server on an internal host that IS on the LLM allow-list
                   (a provider with no base-url would use the vendor's public endpoint)
   OCR / SCAN      an `http` OCR or malware-scan provider points at an internal host on its channel's list
+  UDIN            (U2c) an `http` UDIN verifier points at an internal relay on the SCAN list; `stub` is a WARN (a test stand-in)
   CONNECTORS      every source-system connector base-url (CRM, bureau, registry, market data, rating agency, inbound
                   mail, S3, identity provider) is empty or internal; notifications stay in the outbox / an internal relay
+  DMS_S3_CREDENTIALS  the S3 document store's credentials: static keys (a NOTE: they belong in secrets) or the ECS task
+                  role read only from 169.254.170.2 or a loopback FULL_URI, never the instance metadata address
   MODULE_*        the built-in modules' outbound fetchers are off: AI CAM (model mock or internal, no SerpAPI, no
                   connector URL or proxy out), FinExtract (stub / internal model, no Azure OCR, no hosted document engine),
                   Auto-scoring (no direct vendor LLM, no web research)
@@ -20,6 +24,9 @@ configuration lets anything leave the bank's network:
                   inline <style> blocks are scanned like a stylesheet), every bundled woff2 is listed, and each family's licence file is present (--frontend-src to check a copy)
   LIVE_*          (with --stack) every running service's effective LLM lane and egress list, and the governed
                   LLM_EGRESS_ALLOWLIST / EXTERNAL_DATA_PROVIDER records, name no outside host
+  EGRESS_ESIGN / LIVE_ESIGN_PROVIDER  (U4 lane b) the ESIGN egress list and the approved ESIGN_PROVIDER records name no outside host
+  EGRESS_BROKER / LIVE_COMMODITY_BROKER  (Theme T2) the BROKER egress list and the approved COMMODITY_BROKER records name no outside host
+  EGRESS_FILING / LIVE_FILING_ENDPOINT  (U4 a) the FILING egress list and the enabled FILING_ENDPOINT records name no outside host
 
 Usage:
   python3 scripts/airgap_check.py                         # this environment's variables + the repo's shipped config
@@ -137,7 +144,8 @@ def toml_section(path, section):
 
 def check_egress(env, internal, rep):
     for var, chan in (("HELIX_LLM_EGRESS_ALLOWED_HOSTS", "LLM"), ("HELIX_OCR_EGRESS_ALLOWED_HOSTS", "OCR"),
-                      ("HELIX_SCAN_EGRESS_ALLOWED_HOSTS", "SCAN"), ("HELIX_DATA_EGRESS_ALLOWED_HOSTS", "DATA")):
+                      ("HELIX_SCAN_EGRESS_ALLOWED_HOSTS", "SCAN"), ("HELIX_DATA_EGRESS_ALLOWED_HOSTS", "DATA"),
+                      ("HELIX_CBS_EGRESS_ALLOWED_HOSTS", "CBS")):
         listed = hosts(env.get(var, LOOPBACK_DEFAULT))
         outside = [h for h in listed if not is_loopback(h) and h not in internal]
         if outside:
@@ -149,7 +157,8 @@ def check_egress(env, internal, rep):
                     ", ".join(listed))
     return {chan: set(hosts(env.get(var, LOOPBACK_DEFAULT))) for var, chan in
             (("HELIX_LLM_EGRESS_ALLOWED_HOSTS", "LLM"), ("HELIX_OCR_EGRESS_ALLOWED_HOSTS", "OCR"),
-             ("HELIX_SCAN_EGRESS_ALLOWED_HOSTS", "SCAN"), ("HELIX_DATA_EGRESS_ALLOWED_HOSTS", "DATA"))}
+             ("HELIX_SCAN_EGRESS_ALLOWED_HOSTS", "SCAN"), ("HELIX_DATA_EGRESS_ALLOWED_HOSTS", "DATA"),
+             ("HELIX_CBS_EGRESS_ALLOWED_HOSTS", "CBS"))}
 
 
 def check_llm(env, internal, lists, rep):
@@ -194,6 +203,63 @@ def check_ocr_scan(env, internal, lists, rep):
                 "internal and on the SCAN allow-list" if ok else "must be an internal host on HELIX_SCAN_EGRESS_ALLOWED_HOSTS")
     else:
         rep.add("SCAN", "PASS", f"malware scan provider {scan} makes no network call", "")
+    # U2c: the UDIN verification relay sends {udin, membershipNumber} on the SCAN channel.
+    udin = (env.get("HELIX_DMS_UDIN_PROVIDER") or "none").strip().lower()
+    if udin == "http":
+        h = host_of(env.get("HELIX_DMS_UDIN_HTTP_URL"))
+        ok = h and (is_loopback(h) or h in internal) and h in lists.get("SCAN", set())
+        rep.add("UDIN", "PASS" if ok else "FAIL", f"the http UDIN verifier is {h or 'not set'}",
+                "internal and on the SCAN allow-list" if ok else "must be an internal host on HELIX_SCAN_EGRESS_ALLOWED_HOSTS")
+    elif udin == "stub":
+        rep.add("UDIN", "WARN", "the UDIN provider is the contract stub: a test stand-in, not a verification service", "")
+    else:
+        rep.add("UDIN", "PASS", f"UDIN provider {udin} makes no network call", "")
+
+
+def check_esign_egress(env, internal, rep):
+    """U4 lane b: the ESIGN channel's boot list (an e-sign provider) names only loopback or internal hosts."""
+    var = "HELIX_ESIGN_EGRESS_ALLOWED_HOSTS"
+    listed = hosts(env.get(var, LOOPBACK_DEFAULT))
+    outside = [h for h in listed if not is_loopback(h) and h not in internal]
+    if outside:
+        rep.add("EGRESS_ESIGN", "FAIL", "the ESIGN egress allow-list names a host outside the bank",
+                f"{var}: {', '.join(outside)} (declare internal hosts with --internal-hosts)")
+    else:
+        extra = [h for h in listed if not is_loopback(h)]
+        rep.add("EGRESS_ESIGN", "PASS", "the ESIGN egress allow-list is loopback" + (" + internal hosts" if extra else " only"),
+                ", ".join(listed))
+    return {"ESIGN": set(listed)}
+
+
+def check_broker_egress(env, internal, rep):
+    """Theme T2: the BROKER channel's boot list (a commodity broker of a Murabaha) names only loopback or internal hosts."""
+    var = "HELIX_BROKER_EGRESS_ALLOWED_HOSTS"
+    listed = hosts(env.get(var, LOOPBACK_DEFAULT))
+    outside = [h for h in listed if not is_loopback(h) and h not in internal]
+    if outside:
+        rep.add("EGRESS_BROKER", "FAIL", "the BROKER egress allow-list names a host outside the bank",
+                f"{var}: {', '.join(outside)} (declare internal hosts with --internal-hosts)")
+    else:
+        extra = [h for h in listed if not is_loopback(h)]
+        rep.add("EGRESS_BROKER", "PASS", "the BROKER egress allow-list is loopback" + (" + internal hosts" if extra else " only"),
+                ", ".join(listed))
+    return {"BROKER": set(listed)}
+
+
+def check_filing_egress(env, internal, rep):
+    """U4 a: the FILING channel's boot list (a charge registry, or the bank's filing relay) names only loopback or
+    internal hosts."""
+    var = "HELIX_FILING_EGRESS_ALLOWED_HOSTS"
+    listed = hosts(env.get(var, LOOPBACK_DEFAULT))
+    outside = [h for h in listed if not is_loopback(h) and h not in internal]
+    if outside:
+        rep.add("EGRESS_FILING", "FAIL", "the FILING egress allow-list names a host outside the bank",
+                f"{var}: {', '.join(outside)} (declare internal hosts with --internal-hosts)")
+    else:
+        extra = [h for h in listed if not is_loopback(h)]
+        rep.add("EGRESS_FILING", "PASS", "the FILING egress allow-list is loopback" + (" + internal hosts" if extra else " only"),
+                ", ".join(listed))
+    return {"FILING": set(listed)}
 
 
 def check_connectors(env, internal, rep):
@@ -221,11 +287,101 @@ def check_connectors(env, internal, rep):
         rep.add("COEDIT", "PASS", "co-editing makes no cloud call", "")
 
 
+def check_dms_credentials(env, internal, rep):
+    """F1: helix-common S3Credentials' closed rule, read from the deployment's variables (PASS / NOTE / FAIL)."""
+    store = (env.get("HELIX_DMS_STORE") or "filesystem").strip().lower()
+    if store != "s3":
+        rep.add("DMS_S3_CREDENTIALS", "PASS", f"the document store is {store}: no S3 credentials are read", "")
+        return
+    mode = (env.get("HELIX_DMS_S3_CREDENTIALS") or "static").strip().lower()
+    if mode == "static":
+        rep.add("DMS_S3_CREDENTIALS", "PASS", "the S3 store signs with static keys",
+                "NOTE: HELIX_DMS_S3_ACCESS_KEY / HELIX_DMS_S3_SECRET_KEY belong in the secret store, never in a file")
+        return
+    if mode != "task-role":
+        rep.add("DMS_S3_CREDENTIALS", "FAIL", f"HELIX_DMS_S3_CREDENTIALS is '{mode}', neither static nor task-role",
+                "the service refuses to boot (S3_CREDENTIALS_UNKNOWN)")
+        return
+    if (env.get("HELIX_DMS_S3_ACCESS_KEY") or "").strip() or (env.get("HELIX_DMS_S3_SECRET_KEY") or "").strip():
+        rep.add("DMS_S3_CREDENTIALS", "FAIL", "task-role credentials with a static key also set",
+                "the service refuses to boot (S3_CREDENTIALS_AMBIGUOUS): two credential sources are never mixed")
+        return
+    rel = (env.get("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI") or "").strip()
+    full = (env.get("AWS_CONTAINER_CREDENTIALS_FULL_URI") or "").strip()
+    if rel:
+        ok = rel.startswith("/") and not rel.startswith("//") and "@" not in rel and "\\" not in rel
+        rep.add("DMS_S3_CREDENTIALS", "PASS" if ok else "FAIL",
+                "the task role's credentials are read from the ECS endpoint 169.254.170.2" if ok
+                else "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI is not a path on 169.254.170.2", rel)
+        return
+    if full:
+        h = host_of(full) or ""
+        p = urllib.parse.urlsplit(full) if "://" in full else None
+        literal = re.fullmatch(r"127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})", h)
+        # The same closed rule as S3Credentials.allowedFullUriHost: literal addresses only, never a name.
+        ok = (p is not None and p.scheme.lower() in ("http", "https") and "@" not in (p.netloc or "")
+              and (h in ("169.254.170.2", "::1") or bool(literal and all(int(x) <= 255 for x in literal.groups()))))
+        rep.add("DMS_S3_CREDENTIALS", "PASS" if ok else "FAIL",
+                f"the task role's credentials are read from {h or full}" if ok
+                else f"AWS_CONTAINER_CREDENTIALS_FULL_URI's host {h or full} is neither loopback nor 169.254.170.2",
+                "the instance metadata address 169.254.169.254 is never read")
+        return
+    rep.add("DMS_S3_CREDENTIALS", "PASS", "task-role credentials: the container credentials URI is set by ECS at run time",
+            "NOTE: neither AWS_CONTAINER_CREDENTIALS_* variable is in this file; ECS sets the relative URI")
+
+
+# AI CAM's settings-API egress list (U1 lane d): cps-run.sh passes CAM_LLM_EGRESS_ALLOWED_HOSTS with this default.
+CAM_RUN_SH = os.path.join(ROOT, "modules", "ai-cam", "cps-run.sh")
+# The host AI CAM's anthropic provider calls when ANTHROPIC_BASE_URL is not set (the vendor SDK's public default).
+CAM_ANTHROPIC_DEFAULT_HOST = "api.anthropic.com"
+CAM_EGRESS_DEFAULT = re.compile(r'^[ \t]*export[ \t]+CAM_LLM_EGRESS_ALLOWED_HOSTS="\$\{CAM_LLM_EGRESS_ALLOWED_HOSTS:-([^}"]*)\}"', re.M)
+
+
+def cam_egress_problems(env, internal):
+    """The module's model-host list: the default cps-run.sh passes is loopback only, and a list set in the
+    deployment names only loopback or a declared internal host."""
+    out = []
+    # A tree without the module's launcher (a deployment copy, a container that starts the module itself) leaves the
+    # variable unset, and the module reads unset as loopback only; a launcher that IS there must pass that default.
+    try:
+        with open(CAM_RUN_SH, encoding="utf-8") as f:
+            m = CAM_EGRESS_DEFAULT.search(f.read())
+        present = True
+    except FileNotFoundError:
+        m, present = None, False
+    except OSError:
+        m, present = None, True
+    if present and not m:
+        out.append("cps-run.sh does not pass CAM_LLM_EGRESS_ALLOWED_HOSTS with a default")
+    elif m:
+        hosts = [h.strip() for h in m.group(1).split(",") if h.strip()]
+        bad = [h for h in hosts if not is_loopback(h.strip("[]").lower())]
+        if not hosts or bad:
+            out.append("cps-run.sh's default CAM_LLM_EGRESS_ALLOWED_HOSTS is not loopback only ("
+                       + (", ".join(bad) or "empty") + ")")
+    raw = env.get("CAM_LLM_EGRESS_ALLOWED_HOSTS")
+    if raw is not None:
+        for h in [x.strip().strip("[]").lower() for x in raw.split(",") if x.strip()]:
+            if not (is_loopback(h) or h in internal):
+                out.append(f"CAM_LLM_EGRESS_ALLOWED_HOSTS lists {h}, neither loopback nor a declared internal host")
+    return out
+
+
 def check_modules(env, internal, rep):
     # AI CAM
     problems = []
+    problems += cam_egress_problems(env, internal)
     cam = (env.get("CAM_LLM_PROVIDER") or "mock").strip().lower()
-    if cam not in ("mock", "none"):
+    if cam == "anthropic":
+        # The anthropic provider never reads CAM_GENAI_BASE_URL: its SDK calls ANTHROPIC_BASE_URL, else the vendor's
+        # public default host, so that is the host judged (U1 integration).
+        named = (env.get("ANTHROPIC_BASE_URL") or "").strip()
+        h = host_of(named) if named else CAM_ANTHROPIC_DEFAULT_HOST
+        if not h or not (is_loopback(h) or h in internal):
+            problems.append(f"CAM_LLM_PROVIDER=anthropic calls {h or 'no host'} ("
+                            + ("ANTHROPIC_BASE_URL" if named else "the public default; ANTHROPIC_BASE_URL is not set")
+                            + ")")
+    elif cam not in ("mock", "none"):
         h = host_of(env.get("CAM_GENAI_BASE_URL"))
         if not h or not (is_loopback(h) or h in internal):
             problems.append(f"CAM_LLM_PROVIDER={cam} with CAM_GENAI_BASE_URL host {h or 'unset'}")
@@ -273,13 +429,99 @@ def check_modules(env, internal, rep):
             "; ".join(problems))
     # Auto-scoring
     problems = []
-    if (env.get("AUTOSCORING_LLM") or "fixture").strip().lower() not in ("fixture", "none"):
+    problems += autoscoring_egress_problems(env, internal)
+    as_llm = (env.get("AUTOSCORING_LLM") or "fixture").strip().lower()
+    if as_llm == "openai-compatible":
+        # U5c: the module's own OpenAI-compatible adapter, allowed only to an internal host on its egress list.
+        raw_url = (env.get("AUTOSCORING_LLM_BASE_URL") or "").strip()
+        scheme = raw_url.split("://", 1)[0].lower() if "://" in raw_url else ""
+        h = host_of(raw_url)
+        if not h:
+            problems.append("AUTOSCORING_LLM=openai-compatible with no AUTOSCORING_LLM_BASE_URL")
+        elif scheme not in ("http", "https"):
+            # The module's own rule (OpenAICompatibleClient): http or https, stated; it refuses anything else at start.
+            problems.append("AUTOSCORING_LLM_BASE_URL must start http:// or https:// (the module refuses it otherwise)")
+        elif scheme == "http" and h not in AUTOSCORING_MODULE_DEFAULT:
+            problems.append(f"AUTOSCORING_LLM_BASE_URL is plain http to {h}; the module allows http only to "
+                            "localhost, 127.0.0.1 or ::1 (use https)")
+        elif not (autoscoring_is_loopback(h) or h in internal):
+            problems.append(f"AUTOSCORING_LLM=openai-compatible calls {h}, neither loopback nor a declared internal host")
+        elif h not in autoscoring_effective_hosts(env):
+            problems.append(f"AUTOSCORING_LLM=openai-compatible calls {h}, which is not on "
+                            "AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS (the module would refuse it)")
+    elif as_llm not in ("fixture", "none"):
         problems.append(f"AUTOSCORING_LLM={env.get('AUTOSCORING_LLM')} calls a model vendor directly")
     if (env.get("AUTOSCORING_SEARCH") or "none").strip().lower() not in ("none", "fixtures"):
         problems.append(f"AUTOSCORING_SEARCH={env.get('AUTOSCORING_SEARCH')}")
+    on_adapter = as_llm == "openai-compatible" and not problems
     rep.add("MODULE_AUTOSCORING", "FAIL" if problems else "PASS",
-            "Auto-scoring's outbound calls are " + ("ON" if problems else "off (fixture model, no research search)"),
+            "Auto-scoring's outbound calls are " + ("ON" if problems else (
+                "an internal OpenAI-compatible model on its egress list only (no research search)" if on_adapter
+                else "off (fixture model, no research search)")),
             "; ".join(problems))
+
+
+# Auto-scoring's model-host list (U5c): cps-run.sh passes AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS with this default,
+# and the module's OpenAI-compatible adapter refuses any host not on it (exact match, at start-up and per call).
+AUTOSCORING_RUN_SH = os.path.join(ROOT, "modules", "autoscoring", "cps-run.sh")
+AUTOSCORING_EGRESS_DEFAULT = re.compile(
+    r'^[ \t]*export[ \t]+AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS="\$\{AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS:-([^}"]*)\}"', re.M)
+AUTOSCORING_MODULE_DEFAULT = ["localhost", "127.0.0.1", "::1"]
+
+
+def autoscoring_is_loopback(h):
+    """Loopback for the Auto-scoring rules: localhost, ::1 or a LITERAL 127.d.d.d address (check_dms_credentials'
+    rule), never a name such as 127.evil.example, which DNS resolves wherever its owner points it. The shared
+    is_loopback is left unchanged (a follow-up: it has the same gap for its other callers)."""
+    h = (h or "").strip().strip("[]").lower()
+    if h in ("localhost", "::1"):
+        return True
+    literal = re.fullmatch(r"127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})", h)
+    return bool(literal and all(int(x) <= 255 for x in literal.groups()))
+
+
+def _autoscoring_launcher_default():
+    """(present, hosts or None): whether the launcher is in the tree, and the default it passes (None = none found)."""
+    try:
+        with open(AUTOSCORING_RUN_SH, encoding="utf-8") as f:
+            m = AUTOSCORING_EGRESS_DEFAULT.search(f.read())
+        present = True
+    except FileNotFoundError:
+        m, present = None, False
+    except OSError:
+        m, present = None, True
+    if not m:
+        return present, None
+    return present, [h.strip().strip("[]").lower() for h in m.group(1).split(",") if h.strip()]
+
+
+def autoscoring_effective_hosts(env):
+    """The hosts the module would allow: the deployment's list, else the launcher's default, else the module's own."""
+    raw = env.get("AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS")
+    if raw is not None and raw.strip():
+        return [x.strip().strip("[]").lower() for x in raw.split(",") if x.strip()]
+    present, listed = _autoscoring_launcher_default()
+    return listed if listed else AUTOSCORING_MODULE_DEFAULT
+
+
+def autoscoring_egress_problems(env, internal):
+    """The launcher's default is present and loopback only, and a list set in the deployment names only loopback or a
+    declared internal host (AI CAM's rule, cam_egress_problems)."""
+    out = []
+    present, listed = _autoscoring_launcher_default()
+    if present and listed is None:
+        out.append("cps-run.sh does not pass AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS with a default")
+    elif listed is not None:
+        bad = [h for h in listed if not autoscoring_is_loopback(h)]
+        if not listed or bad:
+            out.append("cps-run.sh's default AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS is not loopback only ("
+                       + (", ".join(bad) or "empty") + ")")
+    raw = env.get("AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS")
+    if raw is not None:
+        for h in [x.strip().strip("[]").lower() for x in raw.split(",") if x.strip()]:
+            if not (autoscoring_is_loopback(h) or h in internal):
+                out.append(f"AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS lists {h}, neither loopback nor a declared internal host")
+    return out
 
 
 def check_telemetry(env, rep):
@@ -318,7 +560,8 @@ def check_telemetry(env, rep):
             "the frontend ships an analytics library" if fe else "the frontend ships no analytics or error-reporting library",
             ", ".join(fe))
     exposed = []
-    for s in SERVICES:
+    # The gateway too (review 2026-12-23): its actuator once listed Spring Cloud Gateway's route-administration endpoint.
+    for s in SERVICES + ["gateway"]:
         p = os.path.join(ROOT, f"{s}-service", "src", "main", "resources", "application.yml")
         if not os.path.exists(p):
             continue
@@ -457,7 +700,7 @@ def check_live(stack, internal, rep):
                     problems.append(f"{chan} allow-list: {hx}")
         rep.add(f"LIVE_{s.upper()}", "FAIL" if problems else "PASS",
                 f"{s}-service: lane {(eff or {}).get('lane')}, provider {(eff or {}).get('provider')}", "; ".join(problems))
-    for mtype, field in (("LLM_EGRESS_ALLOWLIST", "host"), ("EXTERNAL_DATA_PROVIDER", "host")):
+    for mtype, field in (("LLM_EGRESS_ALLOWLIST", "host"), ("EXTERNAL_DATA_PROVIDER", "host"), ("CBS_ENDPOINT", "host")):
         try:
             recs = get_json(f"{base}/config/api/masters/{mtype}")
         except Exception as e:  # noqa: BLE001
@@ -468,20 +711,74 @@ def check_live(stack, internal, rep):
             p = (r or {}).get("payload") or {}
             if p.get("active") is False or (mtype == "EXTERNAL_DATA_PROVIDER" and not p.get("approved")):
                 continue
+            if mtype == "CBS_ENDPOINT" and p.get("enabled") is False:
+                continue
             hx = str(p.get(field) or host_of(p.get("endpoint")) or "").lower()
             if hx and not is_loopback(hx) and hx not in internal:
                 outside.append(f"{r.get('recordKey')}: {hx}")
         rep.add(f"LIVE_{mtype}", "FAIL" if outside else "PASS",
                 f"the governed {mtype} records name " + ("hosts outside the bank" if outside else "no outside host"),
                 "; ".join(outside))
+    # U4 lane b: an APPROVED, active ESIGN_PROVIDER record names its provider's host; it must be inside the bank too.
+    try:
+        recs = get_json(f"{base}/config/api/masters/ESIGN_PROVIDER")
+        outside = []
+        for r in recs or []:
+            p = (r or {}).get("payload") or {}
+            if p.get("active") is False or p.get("approved") is not True:
+                continue
+            hx = str(p.get("host") or host_of(p.get("baseUrl")) or "").lower()
+            if hx and not is_loopback(hx) and hx not in internal:
+                outside.append(f"{r.get('recordKey')}: {hx}")
+        rep.add("LIVE_ESIGN_PROVIDER", "FAIL" if outside else "PASS",
+                "the approved ESIGN_PROVIDER records name " + ("hosts outside the bank" if outside else "no outside host"),
+                "; ".join(outside))
+    except Exception as e:  # noqa: BLE001
+        rep.add("LIVE_ESIGN_PROVIDER", "WARN", "the governed ESIGN_PROVIDER records could not be read", str(e)[:160])
+    # Theme T2: an APPROVED, active COMMODITY_BROKER record names its broker's host; it must be inside the bank too.
+    try:
+        recs = get_json(f"{base}/config/api/masters/COMMODITY_BROKER")
+        outside = []
+        for r in recs or []:
+            p = (r or {}).get("payload") or {}
+            if p.get("active") is False or p.get("approved") is not True:
+                continue
+            hx = str(p.get("host") or host_of(p.get("baseUrl")) or "").lower()
+            if hx and not is_loopback(hx) and hx not in internal:
+                outside.append(f"{r.get('recordKey')}: {hx}")
+        rep.add("LIVE_COMMODITY_BROKER", "FAIL" if outside else "PASS",
+                "the approved COMMODITY_BROKER records name " + ("hosts outside the bank" if outside else "no outside host"),
+                "; ".join(outside))
+    except Exception as e:  # noqa: BLE001
+        rep.add("LIVE_COMMODITY_BROKER", "WARN", "the governed COMMODITY_BROKER records could not be read", str(e)[:160])
+    # U4 a: an enabled FILING_ENDPOINT record names its registry's (or relay's) host; it must be inside the bank too.
+    try:
+        recs = get_json(f"{base}/config/api/masters/FILING_ENDPOINT")
+        outside = []
+        for r in recs or []:
+            p = (r or {}).get("payload") or {}
+            if p.get("enabled") is not True:
+                continue
+            hx = str(p.get("host") or host_of(p.get("endpoint")) or "").lower()
+            if hx and not is_loopback(hx) and hx not in internal:
+                outside.append(f"{r.get('recordKey')}: {hx}")
+        rep.add("LIVE_FILING_ENDPOINT", "FAIL" if outside else "PASS",
+                "the enabled FILING_ENDPOINT records name " + ("hosts outside the bank" if outside else "no outside host"),
+                "; ".join(outside))
+    except Exception as e:  # noqa: BLE001
+        rep.add("LIVE_FILING_ENDPOINT", "WARN", "the governed FILING_ENDPOINT records could not be read", str(e)[:160])
 
 
 def run(env, internal, stack=None, frontend_src=None):
     rep = Report()
     lists = check_egress(env, internal, rep)
+    lists.update(check_broker_egress(env, internal, rep))
+    lists.update(check_filing_egress(env, internal, rep))
+    lists.update(check_esign_egress(env, internal, rep))
     check_llm(env, internal, lists, rep)
     check_ocr_scan(env, internal, lists, rep)
     check_connectors(env, internal, rep)
+    check_dms_credentials(env, internal, rep)
     check_modules(env, internal, rep)
     check_telemetry(env, rep)
     check_fonts(frontend_src, rep)

@@ -29,6 +29,8 @@ const AUTH_EXEMPT_PATHS = [
   "/config/api/auth/me",
   "/config/api/security/whoami",
   STEP_UP_PATH,
+  // U4 lane d: the first-sign-in password change answers a wrong current password with 401; its dialog shows it.
+  "/config/api/auth/password",
 ];
 const isAuthExempt = (path: string) => AUTH_EXEMPT_PATHS.some((p) => path.startsWith(p));
 
@@ -244,8 +246,39 @@ async function postFormAnon<T>(path: string, form: FormData, extra?: Record<stri
 export type LoginResult = {
   token: string; actor: string; displayName: string;
   expiresInSeconds: number; roles: string[];
+  /** U4 lane d: present (true) only on a first sign-in with an initial credential; a new password is set first. */
+  passwordChangeRequired?: boolean;
 };
 export const auth = {
+  /**
+   * U4 lane d: replace an initial credential. Sent with the INITIAL token it is given as the bearer, through fetch on
+   * the gateway (as session.ts's step-up is), never through call(): before onLogin this tab holds no session. The
+   * token and the passwords live only in the caller's state; nothing here stores or logs them. A refusal is the
+   * server's own sentence.
+   */
+  changePassword: async (initialToken: string, currentPassword: string, newPassword: string): Promise<LoginResult> => {
+    let res: Response;
+    try {
+      res = await fetch(`${GATEWAY}/config/api/auth/password`, {
+        method: "POST", credentials: "omit", cache: "no-store",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${initialToken}` },
+        // ui-contract-allow no-raw-json: the request body, never a read view
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+    } catch {
+      throw new Error("The server could not be reached to set your password. Try again.");
+    }
+    let text = "";
+    try { text = await res.text(); } catch { text = ""; }
+    let body: any = null;
+    try { body = text ? JSON.parse(text) : null; } catch { body = null; }
+    if (!res.ok) {
+      const m = typeof body?.message === "string" && body.message.trim() ? body.message.trim()
+        : `The password could not be set (HTTP ${res.status}).`;
+      throw new Error(m);
+    }
+    return body as LoginResult;
+  },
   login: (username: string, password: string) =>
     call<LoginResult>("/config/api/auth/login", "POST", { username, password }),
   me: () => call<{ actor: string; roles: string[]; expiresAtMillis: number }>(
@@ -789,6 +822,8 @@ export const companyIntel = {
 export const opportunities = {
   policy: () => call<any>("/decision/api/opportunities/policy", "GET"),
   book: (rm: string | undefined, actor: string) => call<any>(`/decision/api/opportunities/book${memoryQuery({ rm })}`, "GET", undefined, actor),
+  /** U3b: the read-only unit book (a person holding opportunity-own-unit; shipped with no role). */
+  unitBook: (actor: string) => call<any>("/decision/api/opportunities/unit-book", "GET", undefined, actor),
   act: (body: { counterpartyRef: string; opportunityType: string; action: "TAKEN" | "DISMISSED"; reason: string }, actor: string) =>
     call<any>("/decision/api/opportunities/actions", "POST", body, actor),
   actions: (rm: string | undefined, actor: string) => call<any[]>(`/decision/api/opportunities/actions${memoryQuery({ rm })}`, "GET", undefined, actor),
@@ -809,6 +844,8 @@ export const externalData = {
   providers: () => call<any[]>("/counterparty/api/external-data/providers", "GET"),
   routing: () => call<any[]>("/counterparty/api/external-data/routing", "GET"),
   usage: () => call<any>("/counterparty/api/external-data/usage", "GET"),
+  // U3 lane e: the closed wire-mapping catalogue (read-only; a provider record selects one by code).
+  wireMappings: () => call<any[]>("/counterparty/api/external-data/wire-mappings", "GET"),
   freshness: (asOf?: string) => call<any>(`/counterparty/api/external-data/freshness${asOf ? `?asOf=${asOf}` : ""}`, "GET"),
   calls: (q: { providerCode?: string; counterpartyRef?: string } = {}) => {
     const p = new URLSearchParams();
@@ -829,10 +866,33 @@ export const externalData = {
   fetch: (id: number, domain: string, body: { force?: boolean; providerCode?: string; identifiers?: Record<string, string> },
     actor: string) =>
     call<any>(`/counterparty/api/external-data/counterparties/${id}/${domain}/fetch`, "POST", body, actor),
-  /** GSTN / AA land beside the spread, in origination-service (AA needs the customer's consent handle). */
-  fetchFinancial: (cpRef: string, domain: string, body: { force?: boolean; consentHandle?: string; applicationRef?: string },
+  /** GSTN / AA land beside the spread, in origination-service (AA only inside a registered live consent, named by
+   *  `consentRef`; `fiTypes` / `dataFrom` / `dataTo` may narrow it, never widen it). */
+  fetchFinancial: (cpRef: string, domain: string, body: { force?: boolean; consentHandle?: string; applicationRef?: string;
+    consentRef?: string; fiTypes?: string[]; dataFrom?: string; dataTo?: string },
     actor: string) =>
     call<any>(`/origination/api/external-data/counterparties/${encodeURIComponent(cpRef)}/${domain}/fetch`, "POST", body, actor),
+};
+
+// ---- Week U3 (lane d): Account Aggregator consents (counterparty-service /api/aa-consents) ----
+// A registered consent is the only door to an AA fetch. Registering and moving one is a named person holding
+// aa-consent-manage, with a reason for a move; the customer's AA handle is never returned in clear (masked only).
+export const aaConsents = {
+  list: (counterpartyRef: string, actor: string) =>
+    call<any[]>(`/counterparty/api/aa-consents?counterpartyRef=${encodeURIComponent(counterpartyRef)}`, "GET", undefined, actor),
+  read: (ref: string, actor: string) =>
+    call<any>(`/counterparty/api/aa-consents/${encodeURIComponent(ref)}`, "GET", undefined, actor),
+  register: (body: {
+    counterpartyRef: string; aaProviderCode: string; consentHandle: string; customerHandle: string; purposeCode: string;
+    fiTypes: string[]; dataFrom: string; dataTo: string; consentStart: string; consentExpiry: string; fetchType: string;
+    frequency?: { unit: string; value: number }; consentRecordKey: string;
+  }, actor: string) => call<any>("/counterparty/api/aa-consents", "POST", body, actor),
+  pause: (ref: string, reason: string, actor: string) =>
+    call<any>(`/counterparty/api/aa-consents/${encodeURIComponent(ref)}/pause`, "POST", { reason }, actor),
+  resume: (ref: string, reason: string, actor: string) =>
+    call<any>(`/counterparty/api/aa-consents/${encodeURIComponent(ref)}/resume`, "POST", { reason }, actor),
+  revoke: (ref: string, reason: string, actor: string) =>
+    call<any>(`/counterparty/api/aa-consents/${encodeURIComponent(ref)}/revoke`, "POST", { reason }, actor),
 };
 
 // ---- Theme P: individuals (counterparty-service /api/individuals) ----
@@ -858,6 +918,26 @@ export const individuals = {
     call<any>(`/counterparty/api/individuals/${encodeURIComponent(ref)}/idv/online`, "POST", { counterpartyId }, actor),
   idvDecide: (ref: string, checkId: number, verdict: "verify" | "reject", reason: string, actor: string) =>
     call<any>(`/counterparty/api/individuals/${encodeURIComponent(ref)}/idv/${checkId}/${verdict}`, "POST", { reason }, actor),
+  // Theme P week 4: the KYC sign-off people gate's own verdict, and the people other screens already name (absorption)
+  kycReadiness: (cpId: number, actor: string) =>
+    call<any>(`/counterparty/api/individuals/kyc-readiness?counterpartyId=${cpId}`, "GET", undefined, actor),
+  candidates: (cpId: number, actor: string) =>
+    call<any>(`/counterparty/api/individuals/candidates?counterpartyId=${cpId}`, "GET", undefined, actor),
+  absorb: (body: { counterpartyId: number; sourceKind: string; sourceKey: string; individualRef: string; role: string;
+    designation?: string; uboNodeKey?: string; applicationRef?: string }, actor: string) =>
+    call<any>("/counterparty/api/individuals/candidates/absorb", "POST", body, actor),
+  dismissCandidate: (body: { counterpartyId: number; sourceKind: string; sourceKey: string; reason: string }, actor: string) =>
+    call<any>("/counterparty/api/individuals/candidates/dismiss", "POST", body, actor),
+  reopenCandidate: (body: { counterpartyId: number; sourceKind: string; sourceKey: string; reason: string }, actor: string) =>
+    call<any>("/counterparty/api/individuals/candidates/reopen", "POST", body, actor),
+  // Theme P week 4 (P2a): per-person screening through the policy's governed SCREENING domain (one counterparty each)
+  screening: (ref: string, cpId: number, actor: string) =>
+    call<any>(`/counterparty/api/individuals/${encodeURIComponent(ref)}/screening?counterpartyId=${cpId}`, "GET", undefined, actor),
+  screen: (ref: string, cpId: number, actor: string) =>
+    call<any>(`/counterparty/api/individuals/${encodeURIComponent(ref)}/screening`, "POST", { counterpartyId: cpId }, actor),
+  // Theme P week 4 (P2c): the EAD of active exposures the person is connected to, per group, never added across groups
+  exposure: (ref: string, actor: string) =>
+    call<any>(`/counterparty/api/individuals/${encodeURIComponent(ref)}/exposure`, "GET", undefined, actor),
 };
 
 // ---- E2: third-party report intelligence (origination-service) ----
@@ -907,6 +987,8 @@ export const sourceIngest = {
 // ---- origination ----
 export const origination = {
   list: () => call<any[]>("/origination/api/applications", "GET"),
+  /** U3b: the deals booked in the reader's org unit (a person holding deal-list-own-unit; shipped with no role). */
+  inUnit: (actor: string) => call<any>("/origination/api/applications/in-unit", "GET", undefined, actor),
   get: (ref: string) => call<any>(`/origination/api/applications/${ref}`, "GET"),
   create: (body: any, actor: string) => call<any>("/origination/api/applications", "POST", body, actor),
   /** H.1 eligibility: append-only assessments under the governed ELIGIBILITY_POLICY (deterministic). */
@@ -1251,13 +1333,88 @@ export type ShariaVerdict = {
   stageInFlow?: boolean | null; stageInFlowReason?: string | null;
   /** NOT_STATED when the price of record could not be read (with the reason); never read as "moved". */
   currentPricing?: string | null; currentPricingReason?: string | null;
+  /** T3: present only once a decision-local round (AMENDMENT / REREVIEW) exists. */
+  standingRound?: { roundNo?: number; kind?: "LIFECYCLE" | "AMENDMENT" | "REREVIEW" | string; amendmentId?: number } | null;
+  localRounds?: ShariaLocalRound[];
+  reviewPolicy?: { rereviewScholarsMustDiffer?: boolean | null; basis?: "MASTER" | "BUILT_IN_DEFAULT" | "NOT_STATED" | string;
+    reason?: string | null; recordKey?: string | null; illustrative?: boolean } | null;
+};
+/** T3: a decision-local Sharia round, voted in decision-service (never on the workflow engine). */
+export type ShariaLocalRound = {
+  roundNo: number; kind: "AMENDMENT" | "REREVIEW" | string; amendmentId?: number | null; amendmentStatus?: string | null;
+  facilityRef?: string | null; amendmentProposedBy?: string | null; quorum: number; convenedBy?: string | null;
+  convenedAt?: string | null; pricingId?: number | null; opinions?: Array<{ voter: string; outcome: string;
+    rationale?: string | null; conditions?: string[]; castAt?: string | null }>;
+  approvals?: number; dissents?: number; status: string; refusal?: string | null; reason?: string | null;
+  moved?: string[]; open?: boolean; closedByVotes?: boolean;
+  /** The round standing before this one and its scholars (rereviewScholarsMustDiffer keeps them out of this round). */
+  standingRoundBefore?: number | null; standingRoundScholars?: string[];
+};
+/** T3: an amendment's own Sharia verdict (its latest round). */
+export type ShariaAmendmentVerdict = {
+  applicationReference: string; amendmentId: number; facilityRef?: string | null; facilityType?: string | null;
+  amendmentStatus?: string | null; proposedBy?: string | null; contract?: string | null; status: string;
+  refusal?: string | null; reason?: string | null; roundNo?: number | null; quorum?: number | null;
+  convenedBy?: string | null; approvals?: number; dissents?: number; rounds?: ShariaLocalRound[];
+  rmOfRecord?: string | null; rmOfRecordReason?: string | null;
+  reviewPolicy?: ShariaVerdict["reviewPolicy"]; dealStatus?: string | null; dealRefusal?: string | null;
+  dealReason?: string | null; liveMurabahaTrade?: string | null;
 };
 export const sharia = {
   verdict: (ref: string) => call<ShariaVerdict>(`/decision/api/sharia/${encodeURIComponent(ref)}`, "GET"),
   convene: (ref: string, note: string, actor: string) =>
     call<any>(`/decision/api/sharia/${encodeURIComponent(ref)}/convene`, "POST", { note }, actor),
-  opinion: (ref: string, body: { outcome: "APPROVE" | "REJECT"; rationale: string; conditions: string[] }, actor: string) =>
+  opinion: (ref: string, body: { outcome: "APPROVE" | "REJECT"; rationale: string; conditions: string[]; roundNo?: number },
+    actor: string) =>
     call<any>(`/decision/api/sharia/${encodeURIComponent(ref)}/opinions`, "POST", body, actor),
+  // T3 — decision-local rounds after the credit decision
+  amendmentVerdict: (ref: string, amendmentId: number) =>
+    call<ShariaAmendmentVerdict>(`/decision/api/sharia/${encodeURIComponent(ref)}/amendments/${amendmentId}`, "GET"),
+  conveneAmendment: (ref: string, amendmentId: number, note: string, actor: string) =>
+    call<any>(`/decision/api/sharia/${encodeURIComponent(ref)}/amendments/${amendmentId}/convene`, "POST", { note }, actor),
+  rereview: (ref: string, note: string, actor: string) =>
+    call<any>(`/decision/api/sharia/${encodeURIComponent(ref)}/rereview`, "POST", { note }, actor),
+};
+
+/** Theme T2 — the commodity Murabaha sequence (decision-service): purchase, broker confirmations, sale to the customer. */
+export type CommodityPrecondition = { key: string; source: string; met: boolean | null; status?: string; reason?: string };
+export type CommodityStep = {
+  stepId: number; step: string; actor?: string; actorType?: string; recordedAt?: string; brokerStatedAt?: string | null;
+  commodity?: string | null; quantity?: string | null; unit?: string | null; price?: string | null; currency?: string | null;
+  certificateRef?: string | null; owner?: string | null; evidenceDocumentId?: number | null; evidenceSha256?: string | null;
+  ingestionKey?: string | null; detail?: string | null; note?: string | null;
+};
+export type CommodityTradeView = {
+  tradeId: number; applicationReference: string; facilityRef: string; tradeNo: number; brokerCode: string;
+  brokerOrderRef?: string | null; clientOrderId: string; commodity: string; amount?: string | null; currency?: string | null;
+  status: string; createdBy?: string; createdAt?: string; steps: CommodityStep[];
+};
+export type CommodityFacilityView = {
+  facilityRef: string; facilityType: string; contract: string; amount?: number | null; currency?: string | null;
+  trades: CommodityTradeView[]; preconditions: CommodityPrecondition[];
+  nextStep: { step: string; reason: string; tradeId?: number };
+};
+export type CommodityBrokerView = {
+  code: string; name: string; commodities: string[]; currencies: string[]; jurisdictions: string[]; egressAllowed: boolean;
+};
+export type CommodityMurabahaView = {
+  applicationReference: string; deterministic: boolean; status: "APPLICABLE" | "NOT_APPLICABLE"; reason?: string;
+  rmOfRecord?: string | null; rmOfRecordReason?: string; brokers?: CommodityBrokerView[] | null; brokersReason?: string;
+  facilities: CommodityFacilityView[];
+};
+export const commodity = {
+  view: (ref: string) => call<CommodityMurabahaView>(`/decision/api/commodity-murabaha/${encodeURIComponent(ref)}`, "GET"),
+  purchase: (ref: string, facilityRef: string, body: { brokerCode: string; commodity: string; note?: string }, actor: string) =>
+    call<any>(`/decision/api/commodity-murabaha/${encodeURIComponent(ref)}/facilities/${encodeURIComponent(facilityRef)}/purchase`,
+      "POST", body, actor),
+  resend: (tradeId: number, actor: string) =>
+    call<any>(`/decision/api/commodity-murabaha/trades/${tradeId}/resend`, "POST", {}, actor),
+  fetchConfirmations: (tradeId: number, actor: string) =>
+    call<any>(`/decision/api/commodity-murabaha/trades/${tradeId}/confirmations/fetch`, "POST", {}, actor),
+  sale: (tradeId: number, body: { acceptanceDocumentId: number; note?: string }, actor: string) =>
+    call<any>(`/decision/api/commodity-murabaha/trades/${tradeId}/sale`, "POST", body, actor),
+  cancel: (tradeId: number, reason: string, actor: string) =>
+    call<any>(`/decision/api/commodity-murabaha/trades/${tradeId}/cancel`, "POST", { reason }, actor),
 };
 
 // ---- downstream export feeds (ERM · Finance/GL · CPR) ----
@@ -1451,6 +1608,34 @@ export const coi = {
     body: { subjectType: string; subjectRef: string; role?: string; declaration: string; note?: string },
     actor: string,
   ) => call<any>("/decision/api/coi", "POST", body, actor),
+};
+
+// ---- committee meetings (U2 f): agenda, attendance against quorum, session, deterministic minutes ----
+const cm = (id: number) => `/decision/api/committee-meetings/${id}`;
+export const committeeMeetings = {
+  list: (label?: string, status?: string) => {
+    const q = new URLSearchParams();
+    if (label) q.set("label", label);
+    if (status) q.set("status", status);
+    const qs = q.toString();
+    return call<any[]>(`/decision/api/committee-meetings${qs ? `?${qs}` : ""}`, "GET");
+  },
+  get: (id: number) => call<any>(cm(id), "GET"),
+  open: (body: { committeeLabel: string; meetingDate: string; title?: string; chair: string }, actor: string) =>
+    call<any>("/decision/api/committee-meetings", "POST", body, actor),
+  cancel: (id: number, reason: string, actor: string) => call<any>(`${cm(id)}/cancel`, "POST", { reason }, actor),
+  buildAgenda: (id: number, references: string[] | undefined, actor: string) =>
+    call<any>(`${cm(id)}/agenda/build`, "POST", references && references.length ? { references } : {}, actor),
+  removeItem: (id: number, itemId: number, reason: string, actor: string) =>
+    call<any>(`${cm(id)}/agenda/${itemId}/remove`, "POST", { reason }, actor),
+  attendance: (id: number, body: { attendee: string; capacity?: string; status: string }, actor: string) =>
+    call<any>(`${cm(id)}/attendance`, "PUT", body, actor),
+  start: (id: number, actor: string) => call<any>(`${cm(id)}/start`, "POST", {}, actor),
+  end: (id: number, actor: string) => call<any>(`${cm(id)}/end`, "POST", {}, actor),
+  draftMinutes: (id: number, actor: string) => call<any>(`${cm(id)}/minutes/draft`, "POST", {}, actor),
+  confirmMinutes: (id: number, version: number, actor: string) =>
+    call<any>(`${cm(id)}/minutes/${version}/confirm`, "POST", {}, actor),
+  minutesPrintHtml: (id: number, version: number, actor: string) => fetchText(`${cm(id)}/minutes/${version}/print`, actor),
 };
 
 // ---- CAM annexures (master-driven authoring artifacts attached to a deal/proposal) ----
@@ -2305,6 +2490,33 @@ export const portal = {
   },
 };
 
+// U3a: the bank's own application page (the first-party channel PORTAL). Anonymous like the RFI portal (callAnon:
+// no Authorization, no X-Actor). The applicant's tracking code travels ONLY in request bodies, never in a URL; the
+// check answer goes in X-Captcha-Token.
+export type PortalApplicationForm = {
+  jurisdictions: string[]; facilityTypes: string[]; facilityTypeEntry: "LIST" | "FREE_TEXT" | "NONE_TAKEN";
+  facilityTypeNote?: string; segments: string[]; requiredDocuments: string[]; maxDocuments: number;
+  maxDocumentBytes: number; captcha: { required: boolean; provider: string };
+};
+export type PortalApplicationView = {
+  applicationRef: string; status: string; documentsRequired: string[];
+  documents: { declaredType: string | null; status: string }[]; receivedAt: string | null;
+};
+export type PortalApplicationDocument = { fileName: string; declaredType: string; contentType: string; contentBase64: string };
+export const portalApplication = {
+  form: () => callAnon<PortalApplicationForm>("/origination/api/portal/applications/form", "GET"),
+  captcha: (token: string) =>
+    callAnon<PortalCaptcha>("/origination/api/portal/applications/captcha", "POST", { token }),
+  submit: (body: Record<string, unknown>, captchaToken?: string) =>
+    callAnon<PortalApplicationView>("/origination/api/portal/applications", "POST", body, captchaHeader(captchaToken)),
+  status: (token: string) =>
+    callAnon<PortalApplicationView>("/origination/api/portal/applications/status", "POST", { token }),
+  /** Tier 2: a document still required, sent later (the code in the body, the check answer in the header). */
+  moreDocuments: (token: string, documents: PortalApplicationDocument[], captchaToken?: string) =>
+    callAnon<PortalApplicationView>("/origination/api/portal/applications/more-documents", "POST", { token, documents },
+      captchaHeader(captchaToken)),
+};
+
 // ---- post-sanction facility amendments (DoA-routed) ----
 export const amendments = {
   propose: (ref: string, body: any, actor: string) =>
@@ -2314,6 +2526,66 @@ export const amendments = {
   reject: (id: number, body: any, actor: string) =>
     call<any>(`/decision/api/amendments/${id}/reject`, "POST", body, actor),
   history: (ref: string) => call<any[]>(`/decision/api/amendments/${ref}`, "GET"),
+};
+
+// ---- Theme Q servicing: schedule of record, simulator, closure, limit cancel, settlement, restructure links ----
+const svc = (ref: string, fac: string) =>
+  `/decision/api/servicing/${encodeURIComponent(ref)}/facilities/${encodeURIComponent(fac)}`;
+const simQuery = (params: Record<string, string | number | undefined | null>) => {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v != null && String(v).trim() !== "") q.set(k, String(v));
+  return q.toString();
+};
+export const servicing = {
+  status: (ref: string) => call<any>(`/decision/api/servicing/${encodeURIComponent(ref)}`, "GET"),
+  simulate: (params: Record<string, string | number | undefined | null>) =>
+    call<any>(`/decision/api/servicing/simulate?${simQuery(params)}`, "GET"),
+  simulatePrintHtml: (params: Record<string, string | number | undefined | null>, actor: string) =>
+    fetchText(`/decision/api/servicing/simulate/print?${simQuery(params)}`, actor),
+  schedules: (ref: string, fac: string) => call<any[]>(`${svc(ref, fac)}/schedules`, "GET"),
+  scheduleOfRecord: (ref: string, fac: string) => call<any>(`${svc(ref, fac)}/schedule-of-record`, "GET"),
+  proposeSchedule: (ref: string, fac: string, body: any, actor: string) =>
+    call<any>(`${svc(ref, fac)}/schedules`, "POST", body, actor),
+  confirmSchedule: (id: number, actor: string) =>
+    call<any>(`/decision/api/servicing/schedules/${id}/confirm`, "POST", {}, actor),
+  rejectSchedule: (id: number, reason: string, actor: string) =>
+    call<any>(`/decision/api/servicing/schedules/${id}/reject`, "POST", { reason }, actor),
+  closureReadiness: (ref: string, fac: string) => call<any>(`${svc(ref, fac)}/closure-readiness`, "GET"),
+  closures: (ref: string) => call<any[]>(`/decision/api/servicing/${encodeURIComponent(ref)}/closures`, "GET"),
+  requestClosure: (ref: string, fac: string, body: { reason: string; note?: string }, actor: string) =>
+    call<any>(`${svc(ref, fac)}/closure`, "POST", body, actor),
+  approveClosure: (id: number, reason: string | undefined, actor: string) =>
+    call<any>(`/decision/api/servicing/closures/${id}/approve`, "POST", { reason }, actor),
+  rejectClosure: (id: number, reason: string, actor: string) =>
+    call<any>(`/decision/api/servicing/closures/${id}/reject`, "POST", { reason }, actor),
+  limitCancellations: (ref: string) =>
+    call<any[]>(`/limits/api/limits/cancellations?applicationRef=${encodeURIComponent(ref)}`, "GET"),
+  requestLimitCancel: (ref: string, fac: string, reason: string, actor: string) =>
+    call<any>("/limits/api/limits/cancellations", "POST", { applicationRef: ref, facilityRef: fac, reason }, actor),
+  approveLimitCancel: (id: number, reason: string | undefined, actor: string) =>
+    call<any>(`/limits/api/limits/cancellations/${id}/approve`, "POST", { reason }, actor),
+  rejectLimitCancel: (id: number, reason: string, actor: string) =>
+    call<any>(`/limits/api/limits/cancellations/${id}/reject`, "POST", { reason }, actor),
+  settlementQuotes: (ref: string, fac: string) => call<any[]>(`${svc(ref, fac)}/settlement-quotes`, "GET"),
+  quoteSettlement: (ref: string, fac: string, settlementDate: string | undefined, actor: string) =>
+    call<any>(`${svc(ref, fac)}/settlement-quotes`, "POST", { settlementDate: settlementDate || undefined }, actor),
+  replayQuote: (id: number) => call<any>(`/decision/api/servicing/settlement-quotes/${id}/replay`, "GET"),
+  quotePrintHtml: (id: number, actor: string) =>
+    fetchText(`/decision/api/servicing/settlement-quotes/${id}/print`, actor),
+  servicingAmendments: (ref: string, fac: string) => call<any[]>(`${svc(ref, fac)}/amendments`, "GET"),
+  proposeServicingAmendment: (ref: string, fac: string,
+                              body: { type: string; reasonCode: string; reason?: string; terms: any }, actor: string) =>
+    call<any>(`${svc(ref, fac)}/amendments`, "POST", body, actor),
+  // Theme Q A5: restructure links (origination). The link UI is not built yet; the client calls sit here for it.
+  restructureLinks: (ref: string) =>
+    call<any[]>(`/origination/api/applications/${encodeURIComponent(ref)}/restructure-links`, "GET"),
+  createRestructureLink: (ref: string, fac: string,
+                          body: { closesApplicationReference: string; closesFacilityRef: string; reason: string },
+                          actor: string) =>
+    call<any>(`/origination/api/applications/${encodeURIComponent(ref)}/facilities/${encodeURIComponent(fac)}`
+      + "/restructure-links", "POST", body, actor),
+  withdrawRestructureLink: (id: number, reason: string, actor: string) =>
+    call<any>(`/origination/api/restructure-links/${id}/withdraw`, "POST", { reason }, actor),
 };
 
 // ---- client planning template (CPT) ----
@@ -2367,6 +2639,17 @@ export const masters = {
 export const preferences = {
   me: (actor: string) => call<any>("/config/api/preferences/me", "GET", undefined, actor),
   setLanguage: (language: string, actor: string) => call<any>("/config/api/preferences/me", "PUT", { language }, actor),
+};
+
+// ---- Theme O week 4: the default-language switch (config-service /api/languages/default-switch; maker ≠ checker) ----
+export const languageDefault = {
+  list: () => call<any>("/config/api/languages/default-switch", "GET"),
+  request: (to: string, reason: string, actor: string) =>
+    call<any>("/config/api/languages/default-switch", "POST", { to, reason }, actor),
+  approve: (id: number, actor: string, comment?: string) =>
+    call<any>(`/config/api/languages/default-switch/${id}/approve`, "POST", comment ? { comment } : {}, actor),
+  reject: (id: number, comment: string, actor: string) =>
+    call<any>(`/config/api/languages/default-switch/${id}/reject`, "POST", { comment }, actor),
 };
 
 // ---- copilot ----
@@ -2453,7 +2736,8 @@ export const workflow = {
   /** Append-only history of every approval round on the gate (superseded rounds included). */
   gateHistory: (ref: string, stageKey = "APPROVAL") =>
     call<WorkflowApproval[]>(`/workflow/api/workflow/instances/${ref}/approval-gates/${stageKey}/history`, "GET"),
-  sendBack: (ref: string, body: { toStageKey: string; note: string }, actor: string) =>
+  /** `reasonCode`: an optional RETURN_REASON code (Theme K); left out of the body when none was chosen. */
+  sendBack: (ref: string, body: { toStageKey: string; note: string; reasonCode?: string }, actor: string) =>
     call<WorkflowInstance>(`/workflow/api/workflow/instances/${ref}/send-back`, "POST", body, actor),
   withdraw: (ref: string, body: { note?: string }, actor: string) =>
     call<WorkflowInstance>(`/workflow/api/workflow/instances/${ref}/withdraw`, "POST", body, actor),
@@ -2496,6 +2780,58 @@ export const reports = {
     call<ReportResult>("/portfolio/api/reports/run", "POST", def, actor),
   runSaved: (key: string, actor: string) =>
     call<ReportResult>(`/portfolio/api/reports/${key}/run`, "GET", undefined, actor),
+};
+
+// ---- U5 lane e: the dashboard designer (every widget run as its reader, one request per widget) ----
+export type DashboardWidget = {
+  id: string; kind: "KPI" | "TABLE" | "BAR"; title: string; dataset: string;
+  dimensions?: string[];
+  measures: { field: string; agg: string; as: string }[];
+  filters?: { field: string; op: string; value: any }[];
+  sort?: { by: string; dir: string }[]; limit?: number;
+  position: { row: number; col: number; width: number; height: number };
+};
+export type DashboardDefinition = { title: string; description?: string; widgets: DashboardWidget[] };
+export type DashboardListItem = { key: string; title: string; version: number; state: "ACTIVE" | "HELD"; reason?: string; definitionSha256?: string };
+/** An OWN_UNIT answer names the unit it was narrowed to: its code, and its name when the unit states one. */
+export type ScopeUnit = { scopeUnit?: string; scopeUnitName?: string };
+export type DashboardList = ScopeUnit & {
+  readAs: string; scope: string;
+  shared: { state: "READ" | "NOT_STATED"; reason?: string; items: DashboardListItem[] };
+  personal: DashboardListItem[];
+};
+export type DashboardView = ScopeUnit & {
+  key: string; version: number; title: string; description?: string; widgets: DashboardWidget[];
+  source: "SHARED" | "PERSONAL"; readAs: string; scope: string | null; scopeReason?: string;
+  state?: "ACTIVE" | "HELD"; reason?: string; definitionSha256?: string;
+};
+export type WidgetRun = ScopeUnit & {
+  dashboardKey?: string | null; dashboardVersion?: number | null; widgetId: string; kind: string;
+  state: "STATED" | "NOT_STATED"; reason?: string; result?: ReportResult; scope: string | null; readAs: string;
+};
+export const dashboards = {
+  list: (actor: string) => call<DashboardList>("/portfolio/api/dashboards", "GET", undefined, actor),
+  shared: (key: string, actor: string) =>
+    call<DashboardView>(`/portfolio/api/dashboards/shared/${encodeURIComponent(key)}`, "GET", undefined, actor),
+  sharedWidget: (key: string, widgetId: string, version: number, actor: string) =>
+    call<WidgetRun>(`/portfolio/api/dashboards/shared/${encodeURIComponent(key)}/widgets/${encodeURIComponent(widgetId)}?version=${version}`, "GET", undefined, actor),
+  personal: (actor: string) => call<DashboardListItem[]>("/portfolio/api/dashboards/personal", "GET", undefined, actor),
+  personalOne: (key: string, actor: string) =>
+    call<DashboardView>(`/portfolio/api/dashboards/personal/${encodeURIComponent(key)}`, "GET", undefined, actor),
+  // A delete and a fresh save restart a personal dashboard at version 1, so the definition's sha256 rides with the
+  // version: a replaced dashboard is refused (DASHBOARD_DEFINITION_MOVED / PERSONAL_DASHBOARD_MOVED), never run.
+  personalWidget: (key: string, widgetId: string, version: number, sha: string | undefined, actor: string) =>
+    call<WidgetRun>(`/portfolio/api/dashboards/personal/${encodeURIComponent(key)}/widgets/${encodeURIComponent(widgetId)}?version=${version}${sha ? `&sha=${encodeURIComponent(sha)}` : ""}`, "GET", undefined, actor),
+  savePersonal: (key: string, definition: DashboardDefinition, base: { version: number; sha?: string } | undefined, actor: string) =>
+    call<DashboardListItem>(`/portfolio/api/dashboards/personal/${encodeURIComponent(key)}`, "PUT",
+      base === undefined ? { definition } : base.sha ? { definition, baseVersion: base.version, baseSha256: base.sha } : { definition, baseVersion: base.version }, actor),
+  deletePersonal: (key: string, version: number, sha: string | undefined, actor: string) =>
+    call<{ key: string; deleted: boolean }>(`/portfolio/api/dashboards/personal/${encodeURIComponent(key)}?version=${version}${sha ? `&sha=${encodeURIComponent(sha)}` : ""}`, "DELETE", undefined, actor),
+  preview: (widget: DashboardWidget, actor: string) =>
+    call<WidgetRun>("/portfolio/api/dashboards/widgets/preview", "POST", { widget }, actor),
+  validate: (recordKey: string | undefined, payload: DashboardDefinition, actor: string) =>
+    call<{ valid: boolean; widgets: number }>("/portfolio/api/dashboards/definitions/validate", "POST",
+      recordKey ? { recordKey, payload } : { payload }, actor),
 };
 
 // ---- [C1b] appended: deterministic rating-transition matrix (bespoke report, not the ad-hoc
@@ -2620,7 +2956,7 @@ export const assessments = {
 export type CodeValue ={ code: string; label: string; score?: number; sortOrder?: number; isDefault?: boolean };
 export type CodeValueSet = { domain: string; label: string; values: CodeValue[] };
 export const codeValues = {
-  get: (domain: string) => call<CodeValueSet>(`/config/api/code-values/${domain}`, "GET"),
+  get: (domain: string, jurisdiction?: string) => call<CodeValueSet>(`/config/api/code-values/${domain}${jurisdiction ? `?jurisdiction=${encodeURIComponent(jurisdiction)}` : ""}`, "GET"),
   all: () => call<CodeValueSet[]>("/config/api/code-values", "GET"),
 };
 
@@ -4157,6 +4493,24 @@ export const calibration = {
 };
 // ---- end [unit 3b-risk] ----
 
+// ---- [U1 lane c] projection validation (risk-service; read-only, deterministic) ----
+export type ProjectionValidationLine = {
+  line: string; period: string; projected: number | null; actual: number | null; variance: number | null;
+  variancePct: number | null; tolerancePct: number | null; withinTolerance: boolean | null; status: string; reason: string;
+};
+export type ProjectionValidation = {
+  reference: string; status: "EVALUATED" | "NOT_EVALUATED" | "NOT_STATED"; reason: string;
+  policy: { recordKey: string; version: number } | null;
+  basis: { projection: { reference: string; versionNo: number | null; confirmedBy: string | null };
+           actual: { reference: string; spreadVersionNo: number | null } } | null;
+  currency: string | null; lines: ProjectionValidationLine[];
+};
+/** A renewed deal's prior confirmed projection against its spread of record, under PROJECTION_VALIDATION_POLICY.
+ *  (A standalone export: the `risk` client object lives at another lane's anchor, so it is not extended here.) */
+export const riskProjectionValidation = (ref: string) =>
+  call<ProjectionValidation>(`/risk/api/risk/${encodeURIComponent(ref)}/projection-validation`, "GET");
+// ---- end [U1 lane c] ----
+
 // ---- [unit 4] AI CAM memo narrative (CPS figures go in as input) ----
 // decision-service calls AI CAM server-to-server with CPS's figures package as a structured input;
 // figure sections are CPS's own deterministic render, AI CAM writes only the narrative, and each
@@ -4297,6 +4651,8 @@ export const inboundMail = {
 // Every read here is person-only (channel-intake-review); a channel's own API client cannot reach any of them.
 export const channelIntake = {
   register: (actor: string) => call<any[]>("/origination/api/intake", "GET", undefined, actor),
+  /** U3a: the bank's view of its own application page (a person holding channel-intake-review). */
+  portalPosture: (actor: string) => call<any>("/origination/api/channel-intake/portal-posture", "GET", undefined, actor),
   verdict: (ref: string, actor: string) =>
     call<any>(`/origination/api/applications/${encodeURIComponent(ref)}/intake`, "GET", undefined, actor),
   duplicates: (ref: string, actor: string) =>
@@ -4579,6 +4935,20 @@ export const counterpartyLifecycle = {
     call<any>(`/counterparty/api/rerate-flags/${flagId}/clear`, "POST", { note }, actor),
 };
 
+// ---- Org hierarchy I (U1): org levels, org units, branch reassignment ----
+export const orgUnits = {
+  /** ORG_STRUCTURE/DEFAULT: the ordered levels ({code, label}); 404 when none is ACTIVE. */
+  structure: () => call<any>("/config/api/masters/ORG_STRUCTURE/DEFAULT", "GET"),
+  /** Every ACTIVE ORG_UNIT record (a retired unit is a record with payload.active false). */
+  units: () => call<any[]>("/config/api/masters/ORG_UNIT", "GET"),
+  /** Move a deal's branch (a person holding org-branch-reassign, with a reason). */
+  reassignApplicationBranch: (ref: string, body: { branchCode: string; reason: string }, actor: string) =>
+    call<any>(`/origination/api/applications/${encodeURIComponent(ref)}/branch`, "POST", body, actor),
+  /** Move a counterparty's home branch (a person holding org-branch-reassign, with a reason). */
+  reassignHomeBranch: (id: number, body: { branchCode: string; reason: string }, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/${id}/home-branch`, "POST", body, actor),
+};
+
 // ---- Theme L: API platform ----
 export type ApiUsageEndpoint = {
   method: string; uri: string; requests: number; clientErrors: number; serverErrors: number;
@@ -4613,7 +4983,7 @@ export interface EligibilityVerdict {
 }
 export interface EligibilityRead { history: any[]; verdict: EligibilityVerdict | null; verdictNotStated?: string }
 
-// ---- Theme M (BDB w2 lane c): portfolio dashboard + governed report datasets (read-only) ----
+// ---- Theme M (w2 lane c): portfolio dashboard + governed report datasets (read-only) ----
 export type DashboardBucket = {
   bucket: string; exposures: number; dpdMin: number | null; dpdMax: number | null;
   eadByCurrency: Record<string, number | null>; ead: number | null;
@@ -4651,7 +5021,7 @@ export const reportingM = {
     call<any[]>(`/portfolio/api/reports/schedule-runs${schedule ? `?schedule=${encodeURIComponent(schedule)}` : ""}`, "GET", undefined, actor),
 };
 
-// ---- BDB H.4 / H.6: override, appeal and applicant-notice release of an AUTOMATED decline; the impact preview.
+// ---- H.4 / H.6: override, appeal and applicant-notice release of an AUTOMATED decline; the impact preview.
 export interface AutoGate { allowed: boolean; reason: string | null }
 export interface AutoGates { applicationReference: string; automatedDecisionId: number | null; automatedOutcome?: string | null; lastAutomatedDecisionId?: number | null; lastAutomatedOutcome?: string | null; override: AutoGate; appeal: AutoGate; release: AutoGate }
 export const autoDecisionReversal = {
@@ -4668,7 +5038,7 @@ export const autoDecisionReversal = {
     call<any>(`/decision/api/auto-decision/preview?packCode=${encodeURIComponent(packCode)}&version=${version}`, "GET", undefined, actor),
 };
 
-// ---- BDB H.5: automated-decision monitoring, QA sampling and the kill switch (decision-service; DETERMINISTIC · POLICY) ----
+// ---- H.5: automated-decision monitoring, QA sampling and the kill switch (decision-service; DETERMINISTIC · POLICY) ----
 /** A rate as the server states it: numerator and denominator always; value only when STATED. */
 export type AutoDecisionRate = {
   numerator: number; denominator: number; basis: string; status: "STATED" | "NOT_STATED"; value: number | null; reason?: string;
@@ -4699,7 +5069,7 @@ export const autoDecisionMonitor = {
     call<any>(`/decision/api/auto-decision/control/resume-requests/${id}/reject`, "POST", { reason }, actor),
 };
 
-// ---- BDB H.7: the INDICATIVE automated-decision quote (decision-service; DETERMINISTIC · POLICY, never a decision) ----
+// ---- H.7: the INDICATIVE automated-decision quote (decision-service; DETERMINISTIC · POLICY, never a decision) ----
 export interface AutoDecisionQuoteBody {
   jurisdiction: string; currency: string; amount: number; segment: string; scheme: string;
   facilityType?: string; sector?: string; tenorMonths?: number; collateralValue?: number; secured?: boolean;
@@ -4730,4 +5100,24 @@ export const accessSecurity = {
     call<any[]>(`/config/api/auth/login-events?limit=${limit}`, "GET", undefined, actor),
   apiClients: (actor: string) => call<any>("/config/api/api-clients", "GET", undefined, actor),
   policy: () => call<any>("/config/api/auth/policy", "GET"),
+};
+
+// ---- U4 lane d: user administration — joiner / mover / leaver (config-service /api/users) ----
+export const userAdmin = {
+  people: (actor: string) => call<any>("/config/api/users", "GET", undefined, actor),
+  vocabulary: (actor: string) => call<any>("/config/api/users/vocabulary", "GET", undefined, actor),
+  changes: (actor: string, status?: string) =>
+    call<any[]>(`/config/api/users/changes${status ? `?status=${encodeURIComponent(status)}` : ""}`, "GET", undefined, actor),
+  change: (ref: string, actor: string) =>
+    call<any>(`/config/api/users/changes/${encodeURIComponent(ref)}`, "GET", undefined, actor),
+  propose: (body: Record<string, unknown>, actor: string) => call<any>("/config/api/users/changes", "POST", body, actor),
+  /** The answer may carry a joiner's one-time credential: the caller keeps it only in a dialog's state. */
+  approve: (ref: string, comment: string, actor: string) =>
+    call<any>(`/config/api/users/changes/${encodeURIComponent(ref)}/approve`, "POST", comment ? { comment } : {}, actor),
+  reject: (ref: string, comment: string, actor: string) =>
+    call<any>(`/config/api/users/changes/${encodeURIComponent(ref)}/reject`, "POST", { comment }, actor),
+  withdraw: (ref: string, reason: string, actor: string) =>
+    call<any>(`/config/api/users/changes/${encodeURIComponent(ref)}/withdraw`, "POST", { reason }, actor),
+  leaverReadiness: (actorKey: string, actor: string) =>
+    call<any>(`/config/api/users/${encodeURIComponent(actorKey)}/leaver-readiness`, "GET", undefined, actor),
 };

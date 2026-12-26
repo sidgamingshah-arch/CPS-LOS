@@ -1,0 +1,52 @@
+{{- $cat := .Files.Get "files/services.json" | fromJson }}
+{{- range $name, $svc := $cat.services }}
+{{- if eq $svc.kind "MODULE" }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "helix.labels" (dict "name" $name "kind" $svc.kind) | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "helix.selectorLabels" (dict "name" $name) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "helix.labels" (dict "name" $name "kind" $svc.kind) | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        {{- include "helix.podSecurity" $svc | nindent 8 }}
+      containers:
+        - name: {{ $name }}
+          image: {{ include "helix.image" (dict "name" $name "Values" $.Values) | quote }}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: {{ $svc.port }}
+              protocol: TCP
+          env:
+            {{- include "helix.env" (dict "svc" $svc "Values" $.Values) | nindent 12 }}
+          resources:
+            {{- include "helix.resources" $svc | nindent 12 }}
+          securityContext:
+            {{- include "helix.containerSecurity" $svc | nindent 12 }}
+          volumeMounts:
+            - name: store
+              mountPath: {{ $svc.store }}
+          {{- include "helix.probes" $svc | nindent 10 }}
+      volumes:
+        - name: store
+          persistentVolumeClaim:
+            claimName: {{ $name }}-store
+{{- end }}
+{{- end }}

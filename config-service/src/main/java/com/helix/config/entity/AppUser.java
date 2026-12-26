@@ -49,6 +49,21 @@ public class AppUser {
     @Column(nullable = false)
     private boolean active = true;
 
+    /** U4 lane d: the login carries an initial credential the person must replace (a joiner's, shown once). */
+    @Column(name = "password_change_required", nullable = false)
+    private boolean passwordChangeRequired = false;
+
+    /** U4 lane d: when an unused initial credential stops working (null: none, or already changed). */
+    @Column(name = "credential_expires_at")
+    private Instant credentialExpiresAt;
+
+    /** U4 lane d: when an approved leaver change disabled this login, and the approver (null while enabled). */
+    @Column(name = "disabled_at")
+    private Instant disabledAt;
+
+    @Column(name = "disabled_by", length = 120)
+    private String disabledBy;
+
     @CreationTimestamp
     @Column(updatable = false)
     private Instant createdAt;

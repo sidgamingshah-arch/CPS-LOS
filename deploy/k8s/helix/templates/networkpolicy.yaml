@@ -1,0 +1,35 @@
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: helix-default-deny
+  labels:
+    app.kubernetes.io/part-of: helix
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/part-of: helix
+  policyTypes:
+    - Ingress
+    - Egress
+{{- $cat := .Files.Get "files/services.json" | fromJson }}
+{{- range $name, $svc := $cat.services }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "helix.labels" (dict "name" $name "kind" $svc.kind) | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "helix.selectorLabels" (dict "name" $name) | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    {{- include "helix.ingressRules" (dict "cat" $cat "name" $name "svc" $svc "Values" $.Values) | nindent 4 }}
+  egress:
+    {{- include "helix.egressRules" (dict "svc" $svc "Values" $.Values) | nindent 4 }}
+{{- end }}

@@ -3,8 +3,7 @@
 These are features to add to Helix for the market, not for one bid.
 
 **Where the requirements come from:**
-- what large banks now ask for in AI-assisted corporate credit RFPs — the UBI RFP is one example
-  (`docs/rfp/UBI-AI-UNDERWRITING-SCORECARD.md`);
+- what large banks now ask for in AI-assisted corporate credit RFPs;
 - the gaps the scorecard found;
 - the four-product decisions in `docs/ALIGNMENT-DECISIONS.md`.
 
@@ -168,7 +167,7 @@ windowed "last N days ending now", not cut at the period's end.
 
 | # | Feature | What it does | Size | Horizon |
 |---|---|---|---|---|
-| D1 | **Internal-rating-system adapter** | A generic contract for a bank's own rating system of record (for example ICON at UBI): complete-data gating, schema mapping, ingesting the grade and rationale, override flags, request / response log. Helix's scorecard becomes the challenger view | M | Next |
+| D1 | **Internal-rating-system adapter** | A generic contract for a bank's own rating system of record (for example a bank's in-house rating system): complete-data gating, schema mapping, ingesting the grade and rationale, override flags, request / response log. Helix's scorecard becomes the challenger view | M | Next |
 | D2 | **Core-banking account-conduct feed** | Utilisation, overdrawals, cheque / ECS returns, LC / BG devolvement, SMA history, account turnover. It feeds memos (A5), early warnings and projection vs actual | M | Next |
 | D3 | **External data connector hub** | MCA, bureau (CIBIL / CRILC), GSTN, Account Aggregator, litigation, ratings and news, under a provider registry: licence, quota, cost, refresh monitoring, fallback, evidence retention. Approved providers only | L | Later |
 
@@ -187,6 +186,11 @@ windowed "last N days ending now", not cut at the period's end.
 | E1 | **Document integrity** | Tamper indicators (edited or overlaid text), uploader watermark, malware scan, CA-certificate verification (UDIN), and a gap report for expired valuations and insurance | M | Next |
 | E2 | **Third-party report intelligence** | Compares legal / title reports, including title chains; tracks stock-audit and inspection observations to closure; extracts LIE / project-monitoring reports (cost, progress, overrun); cross-checks findings against financials and collateral | M | Later |
 | E3 | **Cross-lingual document AI** | Hindi and regional languages, side-by-side translation with confidence, complex tables from poor scans, cross-document Q&A with page trace | M | Built 2026-12-04 |
+| E4 | **Term sheet → proposed facilities and limits** | Reads a term sheet, sanction letter or offer letter (a new `TERM_SHEET` document kind): every facility with type, amount, currency, tenor, pricing (rate type, benchmark, spread), sublimits and interchangeability, each with its page and quote. Matches each against the deal's facilities (already held = no new line; a difference = a proposed edit) instead of adding a second line. A person other than the uploader confirms; the result goes through the ordinary facility and sublimit writes (FIELD_POLICY, structure lock), and the limit tree is built from it as today | M | Now |
+| E5 | **Valuation report → collateral value of record** | Reads a valuation report PDF (a new `VALUATION_REPORT` kind) with page anchors: market and distress value with their currency, valuation date, valuer, property and area. Matches the holding it values; proposes a new holding only when none matches. Feeds the existing revaluation apply gate, linked to the E2 finding and stamping `valuationSource`, so a valuation reaches the collateral of record only on a second person's approval | M | Now |
+| E6 | **Compliance certificate → covenant test of record** | Takes the certificate as a stored document (a new `COMPLIANCE_CERTIFICATE` kind), not pasted text. Per covenant and test period: the reported value with its page, and Helix's recompute from that period's confirmed financials where it holds them. A person confirms the observed value; it becomes the period's covenant test of record (pass / breach) and drives the existing breach workflow, notices, EWS and MER. MER tracks each certificate due and received | M | Now |
+| E7 | **Facility agreement → covenants, matched not duplicated** | Reads the facility agreement as a stored document with page anchors, against the governed `COVENANT_LIBRARY` taxonomy instead of a fixed seven-metric list. Each covenant is matched against the deal's covenants (metric, test, threshold, frequency, facility): already held = no new row; a different threshold = a proposed amendment for a person to decide; absent = a proposed new covenant. Linked to its facility; cure period, source and breach action come from the clause, or are asked for | M | Now |
+| E8 | **Document-to-record gate fixes** | The confirm gates that write from an extraction get the platform's rules: a ProtectedAction per gate, X-Actor required (no `analyst.user` default), person-only, confirmer ≠ uploader / requester; a security document no longer routes to facility creation; a duplicate check before a facility or collateral is added; the Doc Intelligence confirm dialog states what the confirm writes | S | Now |
 
 **Status (2026-12-03): E1 BUILT** on the one document store every service shares (helix-common `dms/integrity`; suite
 `scripts/e2e_document_integrity.py`, its own private stack). Every stored document — deal and collateral documents
@@ -240,6 +244,27 @@ throughout — the original is the document of record and nothing moves a figure
 Owner decisions: (1) the glossary content per language pair (the seed is illustrative, for a qualified translator and
 credit policy to replace); (2) which languages to support beyond the detector's fifteen; (3) whether a verified
 translation may be quoted in a credit memo (today it is shown on Document Intelligence and searched by Q&A only).
+
+**Status (2026-12-25): E4–E8 are gaps** found by tracing what Helix reads from four document types today. Each already
+has a deterministic parser and an optional governed model lane (`doc-extract`, `collateral-intel`, `covenant-extract`:
+fenced with `PromptFence`, a number the source does not state withheld, gated by the AI capability control). What is
+missing is the step from an extraction to the record:
+
+| Document | Today | Gap |
+|---|---|---|
+| Term sheet | No term-sheet document kind. A facility document's text yields ONE facility (type, amount, currency, tenor, purpose, rate, benchmark / spread), citing the line, not the page. Confirm writes a new proposed facility at once beside those already captured — no match, so routing counts both. Rate type, benchmark and spread are not written; sublimits and interchangeability are not read; FIELD_POLICY is skipped. The limit tree is built by the separate build call | E4, E8 |
+| Valuation report | Collateral intelligence reads market / distress value, date, valuer, address and area by pattern: no page, the largest money figure taken as market value, the currency dropped; a model's fields replace the parser's unchecked. Confirm creates a NEW collateral and cannot revalue an existing one. E2's page-anchored valuation findings are never applied; the revaluation is typed in by hand and does not record its source | E5, E8 |
+| Compliance certificate | Pasted text only. Seven ratios are parsed and recomputed from the deal's latest spread, flagging disagreement and taxonomy mismatch — advisory. Confirm writes nothing else: no covenant test, breach, notice, EWS signal or MER item. Covenant tests come only from the spread, which is locked after the decision; NET_WORTH cannot be tested | E6 |
+| Facility agreement | Pasted clause text only, against a fixed seven-metric list. Confirm creates a real covenant with no check for one already held: the same metric is created twice from one text, or again on re-extraction. No facility link, no page; cure 30 days, source and breach action fixed; the Deal Workspace confirm cannot supply a missing threshold | E7, E8 |
+
+Both covenant flows are refused outright when their AI capability is switched off; E6 and E7 keep the deterministic
+parser running with it off, as E2 does. Demo source PDFs are in `docs/demo-case/documents/` (06 term sheet with CPs and
+covenants, 07 valuation report, 09 compliance certificate).
+
+Owner decisions: (1) whether a confirmed term sheet may EDIT a facility already captured, or only propose the edit
+(default: propose; a person decides); (2) whether a covenant test of record may rest on the certificate alone, or needs
+that period's spread confirmed (default: the certificate's value with Helix's recompute beside it, a breach on either
+flagged); (3) which roles confirm each gate.
 
 ## Theme F — Knowledge and intelligence
 
@@ -318,9 +343,9 @@ here, `helix.data-protection.dsr-due-days`) against the DPDP Rules as notified; 
 (`PII_MASKING_POLICY.unmaskedRoles`); (4) whether ARCHIVE should move rows to a separate archive store (today the act log
 is the archive register and the row stays in place); (5) the model to serve on-prem and its GPU budget.
 
-## Batch 6 — from the LOS BRD (Bahrain, 2026-12): `docs/RFP-ROADMAP-PLAN.md`
+## Batch 6 — from a bank LOS RFP (2026-12): `docs/RFP-ROADMAP-PLAN.md`
 
-The RFP alignment (211 lines) turned into product: **Theme H automated decisioning** (eligibility engine, a dual-signed
+An RFP alignment turned into product: **Theme H automated decisioning** (eligibility engine, a dual-signed
 `AUTO_DECISION_POLICY`, the automated approve / decline / refer path with pins, override and appeal, QA sampling,
 monitoring and a kill switch, shadow mode and an impact preview before activation, instant decisions in the calculator
 and the channels), and Themes I–U: channels and intake, lifecycle and SLA notifications, configuration dimensions and
@@ -331,9 +356,15 @@ jurisdiction packs.
 **Owner decision (2026-12-10):** automated credit decisions are in scope — made by a deterministic policy that named
 people signed, inside limits they set; AI never decides and no AI output is an input to an automated decision.
 
+## Held — not scheduled: `docs/ROADMAP-HELD.md`
+
+The gaps and partials a requirement-by-requirement RFP alignment found (2026-12-26), kept apart at the owner's request:
+338 items (13 gaps, 325 partials), each sized, with the work shared by several items listed first and the work before
+any demonstration on bank data next. None is in a lane or a batch. An item moves into this roadmap when it is picked up.
+
 ## Suggested sequencing
 
-- **Now:** in-flight items; A1–A4 and A6; B4; C1–C3. The memo experience and provable safety are what users and buyers
+- **Now:** in-flight items; A1–A4 and A6; B4; C1–C3; E8 (fixes to gates that exist), then E4–E7. The memo experience and provable safety are what users and buyers
   see first, and most of it builds on what exists.
 - **Next:** A5; B1–B3; C4–C5; D1–D2 (E1 and F1 built 2026-12-03, G1 built 2026-12-04). The deterministic engines and the integrations a bank needs for real
   cases; PostgreSQL before any large production deployment.

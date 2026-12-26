@@ -34,6 +34,9 @@ import java.util.regex.Pattern;
  *       or a fragment; a {@code host} that is not ONE exact lower-case name, or that differs from the base URL's host
  *       (the host is what the {@code DATA} egress allow-list must ALSO approve — two keys); and an APPROVED provider
  *       with no endpoint, no licence reference, no coverage, or a licence that has already expired.</li>
+ *   <li>U3 lane e: an optional {@code EXTERNAL_DATA_PROVIDER} {@code wireMapping} must be a code of the closed
+ *       wire-mapping catalogue ({@code ExternalDataWires}) for the provider's own domain: a non-text, blank or padded
+ *       value, an unknown code or a mapping of another domain is refused.</li>
  *   <li>{@code EXTERNAL_DATA_ROUTING} (record key = domain): the governed order a domain's providers are tried in
  *       when one is unavailable — a list of codes, no repeats, each an ACTIVE provider of that same domain.</li>
  *   <li>{@code REPORT_INTEL_POLICY} (record key DEFAULT): every variance threshold a percentage in (0, 100].</li>
@@ -60,6 +63,8 @@ public class ExternalDataMasterValidator {
 
     public ExternalDataMasterValidator(MasterDataService masters) {
         this.masters = masters;
+        // U3e: build the closed wire catalogue at boot, whatever the store holds, as ExternalDataHub's constructor does
+        com.helix.common.ingest.wire.ExternalDataWires.describe();
     }
 
     public void validate(String masterType, String recordKey, Map<String, Object> payload) {
@@ -114,6 +119,20 @@ public class ExternalDataMasterValidator {
             if (!path.startsWith("/") || path.contains("..") || path.contains("://") || path.contains("?") || path.contains("#")) {
                 throw bad(PROVIDER, key, "payload.path must be a plain path starting with / (no query, fragment or ..)");
             }
+        }
+        // U3 lane e: the wire mapping a provider speaks, by code from the closed catalogue (helix-common
+        // ingest/wire/ExternalDataWires); absent = the canonical contract. The record selects a mapping, never defines one.
+        if (p.containsKey("wireMapping")) {
+            List<String> codes = com.helix.common.ingest.wire.ExternalDataWires.codesFor(domain);
+            String offered = codes.isEmpty() ? "this release ships no wire mapping for " + domain
+                    : "the " + domain + " wire mappings this release ships: " + String.join(", ", codes);
+            Object wm = p.get("wireMapping");
+            if (!(wm instanceof String w) || w.isBlank() || !w.equals(w.trim())) {
+                throw bad(PROVIDER, key, "payload.wireMapping, when stated, must be the code of a wire mapping (leave it out for "
+                        + "the canonical contract); " + offered);
+            }
+            String why = com.helix.common.ingest.wire.ExternalDataWires.problem(w, governedSpec(domain));
+            if (why != null) throw bad(PROVIDER, key, "payload.wireMapping: " + why + "; " + offered);
         }
         String baseUrl = blank(p.get("baseUrl")) ? null : String.valueOf(p.get("baseUrl")).trim();
         String host = blank(p.get("host")) ? null : String.valueOf(p.get("host"));
@@ -235,6 +254,11 @@ public class ExternalDataMasterValidator {
             throw bad(BUREAU_INPUT, key, "payload.domain '" + domain + "' is " + spec.source() + " data: a BUREAU scorecard"
                     + " input reads a CREDIT_BUREAU domain the counterparty hub lands");
         }
+        if (spec.personFacts()) {
+            // U4 lane e: a consumer bureau reports on a person, never on the counterparty a scorecard rates
+            throw bad(BUREAU_INPUT, key, "payload.domain '" + domain + "' is a person bureau (personFacts): its reports are"
+                    + " a registered person's, read only through the individuals bureau door, never a scorecard input");
+        }
         String fact = blank(p.get("fact")) ? null : String.valueOf(p.get("fact")).trim();
         if (fact == null || !Pattern.compile("^[A-Za-z][A-Za-z0-9_]{0,39}$").matcher(fact).matches()) {
             throw bad(BUREAU_INPUT, key, "payload.fact is required: the landed record's summary key to read (e.g. score)");
@@ -246,6 +270,15 @@ public class ExternalDataMasterValidator {
                 throw bad(BUREAU_INPUT, key, "payload.fact '" + fact + "' is " + f.type() + ": a scorecard factor reads a NUMBER");
             }
         }
+    }
+
+    /**
+     * U4 lane e: the ACTIVE EXTERNAL_DATA_DOMAIN record of a code, parsed (the record {@link #governedDomains()} already
+     * found valid), so a wire mapping is checked against what the domain's record states now.
+     */
+    private ExternalDataDomains.Spec governedSpec(String domain) {
+        MasterRecord rec = masters.active(DOMAIN, domain);
+        return ExternalDataDomains.parse(domain, rec.getPayload(), rec.getVersion(), null, null);
     }
 
     /** The ACTIVE EXTERNAL_DATA_DOMAIN record keys, in key order (a domain the hub serves). */

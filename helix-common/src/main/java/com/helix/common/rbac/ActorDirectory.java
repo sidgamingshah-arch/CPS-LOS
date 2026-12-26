@@ -151,6 +151,54 @@ public class ActorDirectory {
     }
 
     /**
+     * Org hierarchy I (week U1): the org unit the actor's ACTOR_ROLE record names in its optional {@code payload.orgUnit}
+     * (config-service validates that it names an ACTIVE {@code ORG_UNIT}); {@code null} when the record names none or the
+     * directory holds no record for the actor. A directory OUTAGE follows the governed posture as {@link #rolesFor}
+     * does: fail-closed throws 403, fail-open returns {@code null}. Nothing reads it in U1.
+     */
+    public String orgUnit(String actor) {
+        List<Map<String, Object>> recs = records();
+        if (recs == null) {
+            if (failClosed()) throw ApiException.forbiddenPosture(actor);
+            return null;
+        }
+        if (actor == null || actor.isBlank()) return null;
+        String unit = null;
+        for (Map<String, Object> r : recs) {
+            if (!actor.equals(r.get("recordKey"))) continue;
+            if (r.get("payload") instanceof Map<?, ?> p && p.get("orgUnit") instanceof String s && !s.isBlank()) {
+                unit = s.strip();
+            }
+        }
+        return unit;
+    }
+
+    /**
+     * The ACTOR_ROLE record keys that name {@code actor} as {@link com.helix.common.actor.ActorIdentity#same} compares
+     * names (canonicalised, case-insensitive), in the directory's order, each once — so a caller naming a THIRD party
+     * (an attendee typed "CRO" for the record "cro") can read that party's roles under the directory's own key, which
+     * {@link #rolesFor} matches exactly. Empty for a blank name or one no record names. An outage follows the governed
+     * posture exactly as {@link #rolesFor} does: fail-closed throws 403, fail-open returns {@code null} (unknown).
+     */
+    public List<String> recordKeysNaming(String actor) {
+        List<Map<String, Object>> recs = records();
+        if (recs == null) {
+            if (failClosed()) {
+                throw ApiException.forbiddenPosture(actor);
+            }
+            return null;
+        }
+        if (actor == null || actor.isBlank()) return List.of();
+        java.util.LinkedHashSet<String> keys = new java.util.LinkedHashSet<>();
+        for (Map<String, Object> r : recs) {
+            if (r.get("recordKey") instanceof String key && com.helix.common.actor.ActorIdentity.same(key, actor)) {
+                keys.add(key);
+            }
+        }
+        return List.copyOf(keys);
+    }
+
+    /**
      * WHAT KIND OF PRINCIPAL this actor is (P0-3c) — see {@link com.helix.common.actor.PrincipalKind} for
      * the resolution order: the system-principal NAME rule first (no directory read), then the ACTOR_ROLE
      * record's declared {@code payload.principalKind}, then the {@code AI_AGENT} role (the stricter
@@ -390,6 +438,23 @@ public class ActorDirectory {
     public void refreshForUnknownActor() {
         Snapshot d = snapshot;
         if (d != null) snapshot = new Snapshot(d.records, Instant.EPOCH);
+    }
+
+    /**
+     * EXPIRE the directory, action-role and posture snapshots, keeping each, whatever
+     * {@code helix.rbac.invalidate-keeps-stale} says: the next lookup re-reads them, and a re-read that fails serves the
+     * last copy exactly as a lapsed TTL does. The cache bus's resync after a (re)LISTEN uses this — a reconnect is an
+     * infrastructure event, not a governed change, so it must never hand every actor to the posture alone the way a
+     * dropping {@link #invalidate()} does during an outage. A notice echoing an operator's invalidate still runs
+     * {@link #invalidate()}.
+     */
+    public void expire() {
+        Snapshot d = snapshot;
+        if (d != null) snapshot = new Snapshot(d.records, Instant.EPOCH);
+        Snapshot a = actionRoleSnapshot;
+        if (a != null) actionRoleSnapshot = new Snapshot(a.records, Instant.EPOCH);
+        Snapshot p = postureSnapshot;
+        if (p != null) postureSnapshot = new Snapshot(p.records, Instant.EPOCH);
     }
 
     public void invalidate() {

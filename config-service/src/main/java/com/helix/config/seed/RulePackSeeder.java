@@ -104,6 +104,7 @@ public class RulePackSeeder implements CommandLineRunner {
         pack("rbi_scorecard_v1", "SCORECARD", "IN-RBI", scorecard());
         pack("rbi_lgd_foundation", "LGD_MAP", "IN-RBI", lgdMap());
         pack("ind_as_109_sicr_v2", "PROVISIONING", "IN-RBI", provisioningIn());
+        unsignedPack("rbi_npa_staging_v1", "NPA_STAGING", "IN-RBI", npaStagingIn());
         pack("rbi_doa_matrix", "DOA_MATRIX", "IN-RBI", doaMatrix(50_000_000d, 250_000_000d, 1_000_000_000d));
         draftPack("rbi_doa_matrix_v2", "DOA_MATRIX", "IN-RBI",
                 governedDoaMatrix(doaMatrix(50_000_000d, 250_000_000d, 1_000_000_000d), "INR"));
@@ -120,7 +121,7 @@ public class RulePackSeeder implements CommandLineRunner {
         // real bands, margins and caps; the numbers below only make the engine runnable out of the box).
         pack("rbi_assessment_methods_illustrative", "ASSESSMENT_METHOD", "IN-RBI",
                 assessmentMethods("INR", 50_000_000d, 20_000_000d));
-        // BDB H.2: ILLUSTRATIVE automated-decision policy, shipped OFF (it decides nothing until a bank
+        // H.2: ILLUSTRATIVE automated-decision policy, shipped OFF (it decides nothing until a bank
         // drafts its own mode and two persons sign it).
         pack("rbi_auto_decision_sme_illustrative", "AUTO_DECISION_POLICY", "IN-RBI",
                 autoDecisionPolicy("INR", 5_000_000d));
@@ -138,6 +139,7 @@ public class RulePackSeeder implements CommandLineRunner {
         pack("cbuae_scorecard", "SCORECARD", "AE-CBUAE", scorecard());
         pack("cbuae_lgd", "LGD_MAP", "AE-CBUAE", lgdMap());
         pack("ifrs_9_sicr_v1", "PROVISIONING", "AE-CBUAE", provisioningAe());
+        unsignedPack("cbuae_npa_staging_v1", "NPA_STAGING", "AE-CBUAE", npaStagingAe());
         pack("cbuae_doa_matrix", "DOA_MATRIX", "AE-CBUAE", doaMatrix(20_000_000d, 100_000_000d, 500_000_000d));
         draftPack("cbuae_doa_matrix_v2", "DOA_MATRIX", "AE-CBUAE",
                 governedDoaMatrix(doaMatrix(20_000_000d, 100_000_000d, 500_000_000d), "AED"));
@@ -177,6 +179,7 @@ public class RulePackSeeder implements CommandLineRunner {
         unsignedPack("cbb_scorecard_illustrative", "SCORECARD", BH, scorecard());
         unsignedPack("cbb_lgd_illustrative", "LGD_MAP", BH, lgdMap());
         unsignedPack("cbb_ifrs_9_sicr_illustrative", "PROVISIONING", BH, provisioningAe());
+        unsignedPack("cbb_npa_staging_illustrative", "NPA_STAGING", BH, npaStagingAe());
         // BHD tiers (about a tenth of the AED ladder at the shipped rates), declared currency and committee quorums.
         unsignedPack("cbb_doa_matrix_illustrative", "DOA_MATRIX", BH,
                 governedDoaMatrix(doaMatrix(2_000_000d, 10_000_000d, 50_000_000d), "BHD"));
@@ -223,7 +226,7 @@ public class RulePackSeeder implements CommandLineRunner {
     }
 
     /**
-     * BDB H.2 — one ILLUSTRATIVE SME scheme, mode OFF. Evidence includes a confirmed spread (no
+     * H.2 — one ILLUSTRATIVE SME scheme, mode OFF. Evidence includes a confirmed spread (no
      * bureau-only decisions); decline rules name governed DECLINE_REASON codes; approveWhen is
      * reported in SHADOW only. Validated by helix-common {@code AutoDecisionPolicyValidator}.
      */
@@ -245,7 +248,7 @@ public class RulePackSeeder implements CommandLineRunner {
         scheme.put("approveWhen", List.of(
                 map("id", "PD_WITHIN", "label", "PD within 2%", "fact", "rating.pd", "op", "LTE", "value", 0.02),
                 map("id", "DSCR_WITHIN", "label", "DSCR at least 1.5x", "fact", "ratio.DSCR", "op", "GTE", "value", 1.5)));
-        // BDB week 3: the approval caps and standard conditions an APPROVE_AND_DECLINE version would apply. ILLUSTRATIVE
+        // Week 3: the approval caps and standard conditions an APPROVE_AND_DECLINE version would apply. ILLUSTRATIVE
         // (the mode stays OFF): the bank sets its own before any approving version is signed.
         scheme.put("approveCaps", map("maxAmount", cap / 2, "maxTenorMonths", 60, "maxPd", 0.02,
                 "maxAuthority", "CREDIT_OFFICER", "description", "ILLUSTRATIVE approval caps"));
@@ -259,7 +262,7 @@ public class RulePackSeeder implements CommandLineRunner {
         Map<String, Object> p = new java.util.LinkedHashMap<>();
         p.put("mode", "OFF");
         p.put("qaSampleRate", 0.10);
-        // BDB H.5: the outcomes QA samples (only automated declines exist this week) and the drift thresholds the
+        // H.5: the outcomes QA samples (only automated declines exist this week) and the drift thresholds the
         // monitoring sweep alerts on. ILLUSTRATIVE, like the rest of this pack: the bank sets its own.
         p.put("qaSampleOutcomes", List.of("AUTO_DECLINE", "AUTO_APPROVE"));
         p.put("driftThresholds", map("windowDays", 30, "minVolume", 20, "expectedDeclineRate", 0.20,
@@ -539,6 +542,20 @@ public class RulePackSeeder implements CommandLineRunner {
                 "irac_provision_rates", Map.of(),
                 "reported_provision_policy", "ecl"
         );
+    }
+
+    /**
+     * Theme Q (Q3): the NPA_STAGING pack (helix-common {@code NpaStagingSchema}) holding the SHIPPED values the ECL
+     * engine reads today from {@link #provisioningIn()} and its own literals. Seeded UNSIGNED and INACTIVE: nothing
+     * moves until two people sign it.
+     */
+    private Map<String, Object> npaStagingIn() {
+        return com.helix.common.provisioning.NpaStagingSchema.shipped(true, 12);
+    }
+
+    /** As {@link #npaStagingIn()}, for an IFRS 9 regime: the engine's code defaults, SMA off, no restructure hold. */
+    private Map<String, Object> npaStagingAe() {
+        return com.helix.common.provisioning.NpaStagingSchema.shipped(false, 0);
     }
 
     /** Group-grade rollup method (D10): exposure-weighted average notch on the AAA..D ladder. */

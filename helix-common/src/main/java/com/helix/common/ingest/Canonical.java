@@ -5,6 +5,7 @@ import com.helix.common.ingest.Ingestion.Provenance;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Canonical, jurisdiction-agnostic shapes that external source data is mapped onto
@@ -275,5 +276,18 @@ public final class Canonical {
         /** One document, its bytes base64-encoded within the channel policy's caps. */
         public record IntakeDocument(String fileName, String declaredType, String contentType, String contentBase64) {
         }
+    }
+
+    /**
+     * Theme Q (Q4): the core banking system's asynchronous acknowledgement of one Helix delivery
+     * ({@link SourceSystem#CORE_BANKING}, payload version {@code helix.cbs.ack/1}). {@code idempotencyKey} is the
+     * delivered batch's key, echoed; {@code status} ACK or NACK. CLOSED: an unknown key is refused.
+     */
+    public record CbsAcknowledgement(String endpointCode, Long deliveryId, String idempotencyKey, String status,
+                                     String cbsReference, Integer recordsAccepted, Integer recordsRejected,
+                                     List<Map<String, Object>> errors) {
+
+        /** The payload version an acknowledgement envelope must carry. */
+        public static final String PAYLOAD_VERSION = "helix.cbs.ack/1";
     }
 }

@@ -3,7 +3,12 @@
 real PDF documents, exactly as the UI would. It is a dry run before a demo: it proves the documents
 extract, and prints the engine outputs the UI walk-through will show.
 
-Usage (stack up on :8080):  python3 docs/demo-case/run_case.py
+Usage (stack up on :8080):  python3 docs/demo-case/run_case.py [--renewal]
+With --renewal, the prior deal also records a deal structure (so it can be copied), and once it is decided and
+booked a SYNTHETIC renewal of it is opened through copy-from: its spread re-keys the prior deal's spread of
+record (labelled synthetic), it is rated and priced, its facility assessment is run and confirmed, and the
+renewal pack (the figures package's assessment / prior-conditions / projection-validation sections and a
+RENEWAL_CAM preview) is printed. The renewal's spread is a demo stand-in, not a new set of accounts.
 Writes docs/demo-case/last-run.json with the references and figures it produced. That file is
 generated output (git-ignored): it is only ever written by a run, never edited by hand.
 Every figure printed under "engine" is computed by the platform; the kit supplies only documents
@@ -26,6 +31,7 @@ GW = "http://localhost:8080"
 HERE = Path(__file__).parent
 DOCS = HERE / "documents"
 OUT = {}
+RENEWAL = "--renewal" in sys.argv[1:]
 
 
 def call(method, path, body=None, actor="rm.user"):
@@ -161,6 +167,10 @@ app = must(st, app, "create application")
 ref = app["reference"]
 OUT["applicationRef"] = ref
 print(f"  application {ref} · status {app.get('status')}")
+if RENEWAL:
+    # copy-from copies a deal structure, so the prior deal records one before its structure locks at pricing
+    st, b = call("POST", f"/origination/api/applications/{ref}/structure", {"structureType": "SINGLE"}, actor="rm.user")
+    must(st, b, "record the deal structure (renewal run)")
 
 step(3, "Document intelligence — the supporting documents (advisory until a human confirms)")
 for f in ["03_GST_Registration_and_Returns.pdf", "04_Bank_Statement_Summary.pdf",
@@ -326,5 +336,55 @@ st, lt = call("POST", f"/limits/api/limits/build/{ref}", actor="credit.ops")
 print(f"  engine: EAD {fmt(ex.get('ead'))} · IFRS9 stage {ecl.get('stage')} · ECL {fmt(ecl.get('ecl'))} · "
       f"limit tree HTTP {st}")
 
+if RENEWAL:
+    step(12, "Renewal (synthetic) — a new application copied from the decided deal, then the renewal pack")
+    st, rapp = call("POST", "/origination/api/applications", {
+        "counterpartyId": cid, "counterpartyRef": cref, "counterpartyName": LEGAL,
+        "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE", "facilityType": "TERM_LOAN",
+        "requestedAmount": 1_500_000_000, "currency": "INR", "tenorMonths": 84,
+        "purpose": "Renewal of " + ref + " (synthetic demo renewal)",
+        "collateralType": "PROPERTY", "collateralValue": 2_250_000_000, "secured": True}, actor="rm.user")
+    rref = must(st, rapp, "create the renewal application")["reference"]
+    must(*call("POST", f"/origination/api/applications/{rref}/structure/copy-from/{ref}", {}, actor="rm.user"),
+         "copy the prior deal's structure")
+    st, prior_an = call("GET", f"/origination/api/applications/{ref}/analysis")
+    prior_an = must(st, prior_an, "read the prior deal's spread")
+    periods = []
+    for p in prior_an.get("periods") or []:
+        lines = {ln["taxonomyKey"]: {"value": ln["value"], "sourceDocument": "synthetic renewal: re-keyed from " + ref,
+                                     "sourcePage": "1", "coordinates": "manual", "confidence": None}
+                 for ln in p.get("lines") or [] if not ln.get("derived") and ln.get("value") is not None}
+        periods.append({"label": p["label"], "gaap": p.get("gaap"), "currency": p.get("currency"), "lines": lines})
+    must(*call("POST", f"/origination/api/applications/{rref}/spread", {"periods": periods}, actor="analyst.user"),
+         "renewal spread (synthetic)")
+    must(*call("POST", f"/origination/api/applications/{rref}/spread/confirm", actor="credit.officer"),
+         "confirm the renewal spread")
+    must(*call("POST", f"/risk/api/risk/{rref}/rate", actor="analyst.user"), "rate the renewal")
+    must(*call("POST", f"/risk/api/risk/{rref}/rating/confirm", actor="credit.officer"), "confirm the renewal rating")
+    must(*call("POST", f"/risk/api/risk/{rref}/capital", actor="credit.ops"), "renewal capital")
+    must(*call("POST", f"/risk/api/risk/{rref}/pricing", actor="rm.user"), "renewal pricing")
+    st, run = call("POST", f"/risk/api/assessments/{rref}/run", {}, actor="analyst.user")
+    if st == 200:
+        st, conf = call("POST", f"/risk/api/assessments/{rref}/versions/{run['versionNo']}/confirm", {},
+                        actor="credit.officer")
+        print(f"  engine: facility assessment v{run['versionNo']} run by analyst.user, confirm by credit.officer "
+              f"-> HTTP {st}")
+    else:
+        print(f"  engine: facility assessment not run — HTTP {st}: {(run or {}).get('message')}")
+    st, pk = call("GET", f"/decision/api/aicam/applications/{rref}/figures-package")
+    pk = must(st, pk, "renewal figures package")
+    ns = (pk.get("pkg") or {}).get("notStated") or {}
+    tables = (pk.get("pkg") or {}).get("tables") or {}
+    for key, label, tbl in (("assessment", "assessment of record", "assessmentFacilities"),
+                            ("priorConditions", "prior deal's conditions", "priorConditions"),
+                            ("projectionValidation", "projection validation", "projectionValidationLines")):
+        print(f"  pack: {label}: " + (f"not stated — {ns[key]}" if key in ns else f"{len(tables.get(tbl) or [])} row(s)"))
+    st, pv = call("GET", f"/decision/api/decisions/{rref}/credit-proposal/preview?format=RENEWAL_CAM", actor="credit.ops")
+    pv = must(st, pv, "RENEWAL_CAM preview")
+    print(f"  RENEWAL_CAM preview: format {pv.get('format')}, {len(pv.get('sections') or [])} sections (not saved)")
+    OUT.update(renewalRef=rref, renewedFrom=ref, renewalPackNotStated=ns)
+
 (HERE / "last-run.json").write_text(json.dumps(OUT, indent=2))
 print(f"\nDONE — application {ref}, counterparty {cref}. Open it in the UI: Deals -> {ref}")
+if RENEWAL:
+    print(f"RENEWAL — application {OUT['renewalRef']}, copied from {ref}.")

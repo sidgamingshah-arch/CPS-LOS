@@ -98,6 +98,34 @@ public class GeneratedDocument {
     private String withdrawReason;
 
     /**
+     * Theme O (week 4): the languages of a BILINGUAL document, the shipped language first ({@code ["en","ar"]});
+     * empty on an English document (the list converter reads a NULL column as empty), so its JSON gains no key. Set only by {@code DocGenService.generateInternal} when an
+     * ACTIVE {@code DOCUMENT_LANGUAGE} record lists the template and every clause has text in the second language.
+     */
+    @Convert(converter = JsonAttributeConverters.StringListConverter.class)
+    @Column(length = 255)
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
+    private List<String> languages;
+
+    /**
+     * Theme O: why a document that could have been bilingual is English only (the language and the clauses that lack
+     * ACTIVE text in it); NULL otherwise.
+     */
+    @Column(length = 500)
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private String languageNote;
+
+    /**
+     * U2 lane e: the fingerprint of the charges a document naming the {@code charges_schedule} clause was generated on
+     * ({@code ChargesService.documentFingerprint}); its confirm refuses 409 {@code CHARGES_MOVED} when the charges now
+     * differ. NULL on every document that does not weave the charges (every one before decision V99.8.441), so its JSON
+     * gains no key.
+     */
+    @Column(name = "charges_fingerprint", length = 64)
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private String chargesFingerprint;
+
+    /**
      * Whether any clause body in this document was authored by a MODEL on the run that produced it.
      *
      * <p>Derived, not stored: {@code DocGenService.addClause} stamps {@code llmDrafted=true} on a

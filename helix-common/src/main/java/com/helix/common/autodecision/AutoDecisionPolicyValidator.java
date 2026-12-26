@@ -15,12 +15,12 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * The AUTO_DECISION_POLICY rule pack (BDB H.2): dual-signed like every rule pack (policy approver
+ * The AUTO_DECISION_POLICY rule pack (H.2): dual-signed like every rule pack (policy approver
  * + model-risk, neither the author, both persons). One validator, run by config-service at draft
  * (400) and sign-off (409) and by decision-service before it acts on a pack.
  *
  * <pre>{
- *   "mode": "OFF" | "SHADOW" | "DECLINE_ONLY" | "APPROVE_AND_DECLINE",   // BDB week 3: approvals switched on
+ *   "mode": "OFF" | "SHADOW" | "DECLINE_ONLY" | "APPROVE_AND_DECLINE",   // week 3: approvals switched on
  *   "qaSampleRate": 0.10,  "appealWindowDays": 15,
  *   "overrideWindowDays": 15,                          // H.4, optional (absent = 15): how long a person may override
  *   "illustrative": true,
@@ -46,13 +46,13 @@ public final class AutoDecisionPolicyValidator {
 
     public static final String TYPE = "AUTO_DECISION_POLICY";
     /**
-     * RETIRED (BDB H.5): the week-1 maker-checker suspension register. Absorbed into {@link #CONTROL_TYPE} — its ACTIVE
+     * RETIRED (H.5): the week-1 maker-checker suspension register. Absorbed into {@link #CONTROL_TYPE} — its ACTIVE
      * records were copied into AUTO_DECISION_CONTROL by config-service migration V2.160 and the type is refused at submit.
      * Kept only so the refusal can name it.
      */
     public static final String SUSPENSION_TYPE = "AUTO_DECISION_SUSPENSION";
     /**
-     * The automated-decision kill switch (BDB H.5): ONE record per scope ({@code ALL}, {@code PACK:<code>},
+     * The automated-decision kill switch (H.5): ONE record per scope ({@code ALL}, {@code PACK:<code>},
      * {@code SCHEME:<scheme>} or {@code SCHEME:<scheme>@<pack>}), payload
      * {@code {scope: ALL|PACK|SCHEME, packCode?, schemeCode?, suspended: true|false, reason}}. Written only through
      * decision-service's kill-switch endpoints: suspension is one person (CRO / Head of Credit), resumption is
@@ -72,11 +72,11 @@ public final class AutoDecisionPolicyValidator {
     public static final Set<String> DRIFT_COUNT_KEYS = Set.of("windowDays", "minVolume", "minQaReviews");
 
     public static final String APPROVE_MODE = "APPROVE_AND_DECLINE";
-    /** BDB week 3: APPROVE_AND_DECLINE joined the modes (REFUSED_MODE retired); its own rules apply only to it. */
+    /** Week 3: APPROVE_AND_DECLINE joined the modes (REFUSED_MODE retired); its own rules apply only to it. */
     public static final Set<String> MODES = Set.of("OFF", "SHADOW", "DECLINE_ONLY", APPROVE_MODE);
 
     /**
-     * Evidence a scheme may require; spreadConfirmed is mandatory (no bureau-only decisions). BDB week 3 added
+     * Evidence a scheme may require; spreadConfirmed is mandatory (no bureau-only decisions). Week 3 added
      * {@code pricingAccepted} (a named person accepted risk's price of record — the D-L2 act) and {@code noDeviations}
      * (the route's deviation list is empty); an approving scheme must list EVERY item.
      */
@@ -127,11 +127,11 @@ public final class AutoDecisionPolicyValidator {
     private AutoDecisionPolicyValidator() {
     }
 
-    /** BDB H.4: the window (days) a pack field states for an override / appeal when it states none. */
+    /** H.4: the window (days) a pack field states for an override / appeal when it states none. */
     public static final int DEFAULT_WINDOW_DAYS = 15;
 
     /**
-     * BDB H.4: a window field of a pack payload ({@code appealWindowDays} / {@code overrideWindowDays}) in whole days,
+     * H.4: a window field of a pack payload ({@code appealWindowDays} / {@code overrideWindowDays}) in whole days,
      * {@link #DEFAULT_WINDOW_DAYS} when the payload states none or a value that is not a whole positive number.
      */
     public static int windowDays(Map<String, Object> payload, String key) {
@@ -143,7 +143,7 @@ public final class AutoDecisionPolicyValidator {
     }
 
     /**
-     * BDB H.6: true when the payload's mode decides anything (above SHADOW: DECLINE_ONLY or APPROVE_AND_DECLINE). Such a version needs the model-risk signer's impact-preview acknowledgement before it can
+     * H.6: true when the payload's mode decides anything (above SHADOW: DECLINE_ONLY or APPROVE_AND_DECLINE). Such a version needs the model-risk signer's impact-preview acknowledgement before it can
      * activate.
      */
     public static boolean decidesAnything(Map<String, Object> payload) {
@@ -176,7 +176,7 @@ public final class AutoDecisionPolicyValidator {
         if (!(aw instanceof Number n2) || n2.doubleValue() < 1 || n2.doubleValue() != Math.rint(n2.doubleValue())) {
             out.add("appealWindowDays must be a whole number of days, at least 1");
         }
-        // BDB H.4: the override window is optional (absent = DEFAULT_WINDOW_DAYS); when stated, whole days, at least 1.
+        // H.4: the override window is optional (absent = DEFAULT_WINDOW_DAYS); when stated, whole days, at least 1.
         Object ow = payload.get("overrideWindowDays");
         if (ow != null && (!(ow instanceof Number n3) || n3.doubleValue() < 1
                 || n3.doubleValue() != Math.rint(n3.doubleValue()) || n3.doubleValue() > 3650)) {
@@ -185,7 +185,7 @@ public final class AutoDecisionPolicyValidator {
         }
         qaOutcomeProblems(payload.get("qaSampleOutcomes"), "qaSampleOutcomes", out);
         if (approving) {
-            // BDB week 3 (owner decision 4): every automated approval mode samples approvals for QA. No floor in code.
+            // Week 3 (owner decision 4): every automated approval mode samples approvals for QA. No floor in code.
             if (!qaOutcomes(payload).contains("AUTO_APPROVE")) {
                 out.add("qaSampleOutcomes must list AUTO_APPROVE in mode APPROVE_AND_DECLINE (automated approvals are"
                         + " sampled for QA)");
@@ -240,7 +240,7 @@ public final class AutoDecisionPolicyValidator {
             out.addAll(driftProblems(s.get("driftThresholds"), path + ".driftThresholds"));
             conditions(s.get("declineWhen"), path + ".declineWhen", true, codes, out);
             if (s.containsKey("approveWhen")) conditions(s.get("approveWhen"), path + ".approveWhen", false, codes, out);
-            // BDB week 3: approveCaps / standardConditions. Shape-checked whenever present (a SHADOW pack may carry
+            // Week 3: approveCaps / standardConditions. Shape-checked whenever present (a SHADOW pack may carry
             // them for the preview); REQUIRED only on an approving scheme of an APPROVE_AND_DECLINE pack.
             boolean approvingScheme = approving && s.get("approveWhen") instanceof List<?> awl && !awl.isEmpty();
             if (approvingScheme) {

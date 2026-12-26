@@ -114,6 +114,17 @@ public class IndividualService {
         this.factsCallers = Set.copyOf(c);
     }
 
+    // U4 lane e: the derived bureauScore person fact reads the person's own bureau checks and their pinned consent
+    private IndividualBureauCheckRepository bureauChecks;
+    private com.helix.common.privacy.ConfigMasters consentReader;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setBureauChecks(IndividualBureauCheckRepository bureauChecks,
+                         @Value("${helix.config-service.base-url:}") String configUrl) {
+        this.bureauChecks = bureauChecks;
+        this.consentReader = new com.helix.common.privacy.ConfigMasters(configUrl);
+    }
+
     /** What a person registers or corrects. Every field is optional on a correction (null = unchanged). */
     public record PersonRequest(String fullName, String idType, String issuingCountry, String nationalId,
                                 String nationality, String dateOfBirth, String idExpiry, String reason) {
@@ -256,7 +267,7 @@ public class IndividualService {
         String country = r.issuingCountry() != null ? r.issuingCountry().strip().toUpperCase(Locale.ROOT)
                 : base == null ? null : base.getIssuingCountry();
         if (country == null || !COUNTRY.matcher(country).matches()) {
-            throw ApiException.badRequest("issuingCountry is an ISO 3166 alpha-2 code (two letters, e.g. BH)");
+            throw ApiException.badRequest("issuingCountry is an ISO 3166 alpha-2 code (two letters)");
         }
         if (type.issuingCountry() != null && !type.issuingCountry().equals(country)) {
             throw ApiException.badRequest("a " + type.label() + " is issued by " + type.issuingCountry() + ", not " + country);
@@ -281,7 +292,7 @@ public class IndividualService {
                 : base == null ? null : base.getNationality();
         if (nat != null && nat.isEmpty()) nat = null;
         if (nat != null && !COUNTRY.matcher(nat).matches()) {
-            throw ApiException.badRequest("nationality is an ISO 3166 alpha-2 code (two letters, e.g. BH)");
+            throw ApiException.badRequest("nationality is an ISO 3166 alpha-2 code (two letters)");
         }
         LocalDate dob = r.dateOfBirth() != null ? date(r.dateOfBirth(), "dateOfBirth")
                 : base == null ? null : parseStored(base.getDateOfBirth());
@@ -310,6 +321,12 @@ public class IndividualService {
         } catch (DateTimeParseException e) {
             return null;
         }
+    }
+
+    /** The register door's caller rule, stated before the form's FIELD_POLICY is read (X-Actor 400, a person, the role). */
+    void requireRegistrant(String actor) {
+        String who = requirePerson(actor, "registering a person");
+        directory.require(who, ProtectedAction.INDIVIDUAL_MAINTAIN);
     }
 
     public Map<String, Object> register(PersonRequest req, String actor) {
@@ -598,6 +615,27 @@ public class IndividualService {
         if (!ROLES.contains(role)) throw ApiException.badRequest("role must be one of " + HumanText.list(ROLES));
         Counterparty cp = counterparty(counterpartyId);
         Individual p = person(req.individualRef());
+        LinkPlan plan = planLink(cp, p, req);
+        IndividualRole saved = tx.execute(s -> {
+            keyedLock.lock(ROLE, plan.roleLockKey(p, cp));
+            return saveLink(who, p, cp, plan);
+        });
+        return tx.execute(s -> roleView(saved, null));
+    }
+
+    /** A link's validated, normalised shape (Theme P week 4: shared by the register's link and absorption). */
+    record LinkPlan(String role, String designation, String uboNodeKey, String applicationRef, String scope) {
+
+        String roleLockKey(Individual p, Counterparty cp) {
+            return p.getId() + "|" + cp.getId() + "|" + role + "|" + scope;
+        }
+    }
+
+    /** The week-3 link rules (role, designation, UBO node in the graph, the deal in the counterparty's book). */
+    LinkPlan planLink(Counterparty cp, Individual p, LinkRequest req) {
+        String role = req.role() == null ? "" : req.role().strip().toUpperCase(Locale.ROOT);
+        if (!ROLES.contains(role)) throw ApiException.badRequest("role must be one of " + HumanText.list(ROLES));
+        Long counterpartyId = cp.getId();
         if (p.getIdIndex() == null) {
             throw ApiException.conflict("INDIVIDUAL_ANONYMISED: " + p.getReference() + " has been anonymised and cannot be linked");
         }
@@ -654,38 +692,40 @@ public class IndividualService {
             default -> {
             }
         }
-        String scope = app == null ? IndividualRole.ALL : app;
-        String d = designation;
-        String appRef = app;
-        IndividualRole saved = tx.execute(s -> {
-            keyedLock.lock(ROLE, p.getId() + "|" + cp.getId() + "|" + role + "|" + scope);
-            if (!roles.findByIndividualIdAndCounterpartyIdAndRoleAndApplicationScopeAndEndedAtIsNull(p.getId(), cp.getId(),
-                    role, scope).isEmpty()) {
-                throw ApiException.conflict("INDIVIDUAL_ROLE_ALREADY_ACTIVE: " + p.getReference() + " already holds an active "
-                        + role + " role on " + cp.getReference() + (appRef == null ? "" : " for " + appRef)
-                        + "; end it first, nothing was linked");
-            }
-            IndividualRole r = new IndividualRole();
-            r.setIndividualId(p.getId());
-            r.setIndividualRef(p.getReference());
-            r.setCounterpartyId(cp.getId());
-            r.setCounterpartyRef(cp.getReference());
-            r.setRole(role);
-            r.setDesignation(d);
-            r.setUboNodeKey(nodeKey);
-            r.setApplicationRef(appRef);
-            r.setApplicationScope(scope);
-            r.setCreatedBy(who);
-            r.setCreatedAt(Instant.now());
-            IndividualRole out = roles.save(r);
-            audit.human(who, "INDIVIDUAL_ROLE_LINKED", "Individual", p.getReference(),
-                    p.getReference() + " linked to " + cp.getReference() + " as " + role
-                            + (d == null ? "" : " (" + d + ")") + (appRef == null ? "" : " for " + appRef),
-                    detail("roleId", out.getId(), "counterpartyRef", cp.getReference(), "role", role,
-                            "designation", d, "uboNodeKey", nodeKey, "applicationRef", appRef));
-            return out;
-        });
-        return tx.execute(s -> roleView(saved, null));
+        return new LinkPlan(role, designation, nodeKey, app, app == null ? IndividualRole.ALL : app);
+    }
+
+    /** Inside the caller's transaction, AFTER it holds the role lock: one active role per scope, then the role row. */
+    IndividualRole saveLink(String who, Individual p, Counterparty cp, LinkPlan plan) {
+        String role = plan.role();
+        String d = plan.designation();
+        String nodeKey = plan.uboNodeKey();
+        String appRef = plan.applicationRef();
+        if (!roles.findByIndividualIdAndCounterpartyIdAndRoleAndApplicationScopeAndEndedAtIsNull(p.getId(), cp.getId(),
+                role, plan.scope()).isEmpty()) {
+            throw ApiException.conflict("INDIVIDUAL_ROLE_ALREADY_ACTIVE: " + p.getReference() + " already holds an active "
+                    + role + " role on " + cp.getReference() + (appRef == null ? "" : " for " + appRef)
+                    + "; end it first, nothing was linked");
+        }
+        IndividualRole r = new IndividualRole();
+        r.setIndividualId(p.getId());
+        r.setIndividualRef(p.getReference());
+        r.setCounterpartyId(cp.getId());
+        r.setCounterpartyRef(cp.getReference());
+        r.setRole(role);
+        r.setDesignation(d);
+        r.setUboNodeKey(nodeKey);
+        r.setApplicationRef(appRef);
+        r.setApplicationScope(plan.scope());
+        r.setCreatedBy(who);
+        r.setCreatedAt(Instant.now());
+        IndividualRole out = roles.save(r);
+        audit.human(who, "INDIVIDUAL_ROLE_LINKED", "Individual", p.getReference(),
+                p.getReference() + " linked to " + cp.getReference() + " as " + role
+                        + (d == null ? "" : " (" + d + ")") + (appRef == null ? "" : " for " + appRef),
+                detail("roleId", out.getId(), "counterpartyRef", cp.getReference(), "role", role,
+                        "designation", d, "uboNodeKey", nodeKey, "applicationRef", appRef));
+        return out;
     }
 
     public Map<String, Object> endRole(Long counterpartyId, Long roleId, ReasonRequest req, String actor) {
@@ -748,6 +788,7 @@ public class IndividualService {
         }
         LocalDate asOf = asOfRaw == null || asOfRaw.isBlank() ? LocalDate.now(ZoneOffset.UTC) : date(asOfRaw, "asOf");
         String app = blankToNull(applicationRef);
+        BureauScoreReads bureau = bureauScoreReads(counterpartyId);
         return tx.execute(s -> {
             Counterparty cp = counterparty(counterpartyId);
             Map<String, UboNode> graph = graphOf(counterpartyId);
@@ -766,7 +807,10 @@ public class IndividualService {
                 row.put("role", r.getRole());
                 row.put("designation", r.getDesignation());
                 row.put("applicationRef", r.getApplicationRef());
-                row.put("facts", facts(p, r, graph, state, asOf, tenorMonths));
+                Map<String, Object> personFacts = facts(p, r, graph, state, asOf, tenorMonths);
+                Object score = bureauScore(p, counterpartyId, bureau, asOf);
+                if (score != null) personFacts.put("bureauScore", score);
+                row.put("facts", personFacts);
                 persons.add(row);
             }
             Map<String, Object> out = new LinkedHashMap<>();
@@ -779,6 +823,68 @@ public class IndividualService {
             out.put("basis", "DERIVED");
             return out;
         });
+    }
+
+    /**
+     * U4 lane e: what the derived {@code bureauScore} needs, read BEFORE the transaction and only when some person on the
+     * counterparty has a bureau check: the policy's validity window and the ACTIVE consent records. Any read that fails
+     * leaves the fact absent for everyone (null here), never a 0 and never a decline.
+     */
+    record BureauScoreReads(Integer validForDays, String purpose, List<com.helix.common.privacy.ConfigMasters.Rec> consents) {
+    }
+
+    private BureauScoreReads bureauScoreReads(Long counterpartyId) {
+        if (bureauChecks == null) return null;
+        Boolean any = tx.execute(s -> roles.findByCounterpartyIdOrderByIdAsc(counterpartyId).stream()
+                .filter(IndividualRole::isActive)
+                .anyMatch(r -> !bureauChecks.findByIndividualIdAndCounterpartyIdOrderByIdDesc(r.getIndividualId(),
+                        counterpartyId).isEmpty()));
+        if (!Boolean.TRUE.equals(any)) return null;
+        IndividualIdentityPolicySchema.ConsumerBureau cb;
+        try {
+            cb = policy().consumerBureau();
+        } catch (RuntimeException e) {
+            return null;
+        }
+        if (cb == null) return null;
+        com.helix.common.privacy.ConfigMasters.Read r = consentReader.listActive(com.helix.common.privacy.DataProtection.CONSENT);
+        if (!r.ok()) return null;
+        return new BureauScoreReads(cb.validForDays(), cb.consentPurpose(), r.records());
+    }
+
+    /**
+     * The person's {@code bureauScore} on this counterparty, or null: their LATEST check there is FOUND with a SCORED
+     * file stating a score, taken on the identity as it stands, within the policy's {@code validForDays} at {@code asOf},
+     * and its pinned consent is still the ACTIVE, GIVEN record for the same person, purpose and counterparty.
+     */
+    private Object bureauScore(Individual p, Long counterpartyId, BureauScoreReads reads, LocalDate asOf) {
+        if (reads == null) return null;
+        List<IndividualBureauCheck> mine = bureauChecks.findByIndividualIdAndCounterpartyIdOrderByIdDesc(p.getId(), counterpartyId);
+        if (mine.isEmpty()) return null;
+        IndividualBureauCheck c = mine.get(0);
+        if (!com.helix.common.ingest.ExternalData.FOUND.equals(c.getResultStatus()) || c.getFacts() == null) return null;
+        if (!"SCORED".equals(String.valueOf(c.getFacts().get("fileStatus")))) return null;
+        if (!(c.getFacts().get("score") instanceof Number score)) return null;
+        String fp = currentFingerprint(p);
+        if (fp == null || !fp.equals(c.getIdentityFingerprint())) return null;
+        LocalDate taken = c.getRecordedAt().atZone(ZoneOffset.UTC).toLocalDate();
+        if (asOf.isBefore(taken) || asOf.isAfter(taken.plusDays(reads.validForDays()))) return null;
+        com.helix.common.privacy.ConfigMasters.Rec consent = reads.consents().stream()
+                .filter(x -> c.getConsentKey() != null && c.getConsentKey().equals(x.recordKey())).findFirst().orElse(null);
+        if (consent == null || consent.payload() == null) return null;
+        Map<String, Object> cp = consent.payload();
+        if (!"GIVEN".equals(com.helix.common.privacy.DataProtection.consentStatus(cp))) return null;
+        if (!p.getReference().equals(String.valueOf(cp.get("subjectRef")).strip())) return null;
+        if (!reads.purpose().equals(String.valueOf(cp.get("purpose")).strip())) return null;
+        if (!c.getCounterpartyRef().equals(String.valueOf(cp.get("counterpartyRef")).strip())) return null;
+        // U4 lane e: the LATEST consent record for the person, purpose and counterparty must be GIVEN too (a withdrawal
+        // recorded under another key is not overlooked); the pinned-key test above stays (Decision 22).
+        com.helix.common.privacy.ConfigMasters.Rec latest = IndividualBureauService.latestConsent(reads.consents(),
+                p.getReference(), reads.purpose(), c.getCounterpartyRef(), java.time.Instant.now());
+        if (latest == null || !"GIVEN".equals(com.helix.common.privacy.DataProtection.consentStatus(latest.payload()))) {
+            return null;
+        }
+        return score;
     }
 
     static Map<String, Object> facts(Individual p, IndividualRole r, Map<String, UboNode> graph, Map<String, Object> idv,

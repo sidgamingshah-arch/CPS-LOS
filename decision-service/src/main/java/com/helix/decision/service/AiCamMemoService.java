@@ -103,6 +103,9 @@ public class AiCamMemoService {
     private com.helix.decision.client.UpstreamClient upstream;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.decision.repo.CreditDecisionRepository decisions;
+    /** U1 lane d: origination's document corpus, the text the import screen reads beside the package. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.decision.client.IntelReadClient intelReads;
 
     /** The governed memo policy master (Theme A4): {@code AICAM_MEMO_POLICY} record {@code default}. */
     public static final String POLICY_MASTER = "AICAM_MEMO_POLICY";
@@ -444,6 +447,20 @@ public class AiCamMemoService {
         String basis;
         String stated = req == null || req.requestType() == null ? "" : req.requestType().strip();
         String copiedFrom = structure == null ? null : text(structure.path("structure").get("copiedFromReference"));
+        // U1 integration: a copy is a renewal only of THIS counterparty's deal (lane b's rule,
+        // RenewalPackReads.renewalOf). The figures package assembled for this request already applied it, so its result
+        // is reused, never read twice: renewedFrom names the prior deal only for a same-counterparty copy, and
+        // notStated.renewal says why not otherwise. A refused source (another counterparty's deal, or one whose
+        // counterparty cannot be compared) is no renewal: the request type is derived as for a deal with no prior.
+        String renewedFrom = pkg.body().get("renewedFrom") instanceof String rf && !rf.isBlank() ? rf.strip() : null;
+        String refusedCopy = null;
+        if (copiedFrom != null && !copiedFrom.isBlank() && renewedFrom == null) {
+            Object why = pkg.body().get("notStated") instanceof Map<?, ?> ns ? ns.get("renewal") : null;
+            refusedCopy = "its structure is copied from " + copiedFrom
+                    + ", which CPS does not state as the deal it renews ("
+                    + (why == null ? RenewalPackReads.NOT_STATABLE : why) + ")";
+            d.put("renewalSource", refusedCopy);
+        }
         if (!stated.isEmpty()) {
             if (!codes.isEmpty() && !codes.contains(stated)) {
                 throw ApiException.badRequest("requestType '" + stated + "' is not one of AI CAM's request types: "
@@ -452,28 +469,28 @@ public class AiCamMemoService {
             requestType = stated;
             basis = "STATED";
             d.put("requestType", stated + ": stated by " + actor);
-        } else if (copiedFrom != null && !copiedFrom.isBlank()) {
+        } else if (sources != null && renewedFrom != null) {
             Double mine = number(pkg.body(), "deal.totalProposedAmount");
             Double theirs = null;
             String myCcy = String.valueOf(pkg.body().get("currency"));
             String theirCcy = null;
             try {
-                JsonNode src = sources.envelope(copiedFrom);
+                JsonNode src = sources.envelope(renewedFrom);
                 if (src != null && src.hasNonNull("totalProposedAmount")) theirs = src.get("totalProposedAmount").asDouble();
                 theirCcy = src == null ? null : text(src.get("currency"));
             } catch (ApiException e) {
-                warnings.add("the renewed proposal " + copiedFrom + " could not be read (" + e.getMessage() + ")");
+                warnings.add("the renewed proposal " + renewedFrom + " could not be read (" + e.getMessage() + ")");
             }
             if (mine != null && theirs != null && myCcy.equals(theirCcy)) {
                 boolean enhanced = mine > theirs;
                 requestType = enhanced ? "renewal_with_enhancement" : "renewal";
                 basis = enhanced ? "DERIVED_RENEWAL_ENHANCED" : "DERIVED_RENEWAL";
-                d.put("requestType", requestType + ": this deal is copied from " + copiedFrom + " and proposes "
+                d.put("requestType", requestType + ": this deal is copied from " + renewedFrom + " and proposes "
                         + myCcy + " " + plainNumber(mine) + (enhanced ? " against " : " within ") + theirCcy + " "
                         + plainNumber(theirs) + " there");
             } else {
                 basis = "NOT_DERIVABLE";
-                d.put("requestType", "not known: this deal renews " + copiedFrom + " but the two totals cannot be "
+                d.put("requestType", "not known: this deal renews " + renewedFrom + " but the two totals cannot be "
                         + "compared (" + (theirs == null || mine == null ? "a total is not stated" : "currencies differ")
                         + "), so CPS cannot say whether it is a renewal or a renewal with enhancement; state it "
                         + "when requesting the memo");
@@ -481,12 +498,13 @@ public class AiCamMemoService {
         } else if ("ntb".equals(relationship)) {
             requestType = "ntb";
             basis = "DERIVED_NEW_RELATIONSHIP";
-            d.put("requestType", "ntb: a new relationship (" + d.get("relationship") + ")");
+            d.put("requestType", "ntb: a new relationship (" + d.get("relationship") + ")"
+                    + (refusedCopy == null ? "" : "; " + refusedCopy));
         } else {
             basis = "NOT_DERIVABLE";
             d.put("requestType", "not known: CPS holds nothing that says whether this is a full review, an annual "
                     + "review, an enhancement, a concession or an ad-hoc request; it is sent empty — state it when "
-                    + "requesting the memo");
+                    + "requesting the memo" + (refusedCopy == null ? "" : " (" + refusedCopy + ")"));
         }
         if (requestType != null && !codes.isEmpty() && !codes.contains(requestType)) {
             warnings.add("request type " + requestType + " is not in AI CAM's published request types; sent empty");
@@ -845,6 +863,12 @@ public class AiCamMemoService {
         List<Map<String, Object>> missingFacts = new ArrayList<>();
         int rendered = 0;
         int notImported = 0;
+        // U1 lane d: what the module drafted from (the package text and the documents sent), and the governed terms
+        // the attribution check reads; both read once, outside any transaction.
+        NarrativeGuardrails.Untrusted untrusted = untrustedInput(memo);
+        String[] termsError = {null};
+        com.helix.common.llm.NarrativeMetricTerms.Terms terms = metricTerms(termsError);
+        List<Map<String, Object>> safetyFlags = new ArrayList<>();
         for (PlanRow p : plan) {
             Map<String, Object> rs = runSecs.getOrDefault(p.code(), Map.of());
             String mStatus = String.valueOf(rs.getOrDefault("status", "absent"));
@@ -906,6 +930,19 @@ public class AiCamMemoService {
             // presented as drafted text, until a named person releases or rewrites it.
             List<Map<String, Object>> holds = new ArrayList<>(NarrativeHolds.moduleHolds(rs));
             holds.addAll(NarrativeHolds.textHolds(fc, narrative));
+            // U1 lane d: the platform's PromptSafety screen and the figure-attribution check, each a hold for a person.
+            com.helix.common.llm.LlmSafety safety = NarrativeGuardrails.screen(untrusted, narrative);
+            NarrativeAttributionCheck.Result attr = terms == null ? null
+                    : NarrativeAttributionCheck.check(narrative, pkgNode, terms);
+            holds.addAll(NarrativeGuardrails.holds(safety, untrusted, attr, termsError[0]));
+            c.setPromptSafety(com.helix.common.llm.LlmSafety.block(safety, null));
+            if (attr != null && attr.checked() > 0) src.put("figureAttribution", attr.asMap());
+            if (NarrativeGuardrails.flagged(safety)) {
+                Map<String, Object> sf = new LinkedHashMap<>();
+                sf.put("section", p.code());
+                sf.put("safety", safety.toMap());
+                safetyFlags.add(sf);
+            }
             c.setStatus(holds.isEmpty() ? "DRAFT" : HELD);
             c.setHoldReasons(holds.isEmpty() ? null : writeJson(holds));
             List<String> np = NarrativeHolds.notProvided(narrative);
@@ -946,6 +983,17 @@ public class AiCamMemoService {
                 if (versions != null) versions.save(aiDraftVersion(saved, modelIdentityAuthor()));
             }
             long held = rows.stream().filter(r -> HELD.equals(r.getStatus())).count();
+            for (Map<String, Object> sf : safetyFlags) {
+                Map<String, Object> d = new LinkedHashMap<>();
+                d.put("capability", "aicam-import");
+                d.put("subjectRef", m.getApplicationReference());
+                d.put("memoId", m.getId());
+                d.put("section", sf.get("section"));
+                d.put("modelCall", false);
+                d.put("safety", sf.get("safety"));
+                audit.engine(NarrativeGuardrails.AI_SAFETY_FLAGGED, "AiSafety", m.getApplicationReference(),
+                        "AI CAM narrative " + sf.get("section") + " flagged on import and HELD for a named person", d);
+            }
             Map<String, Object> info = new LinkedHashMap<>();
             info.put("documents", List.of());
             info.put("facts", missingFacts);
@@ -998,6 +1046,67 @@ public class AiCamMemoService {
                     d);
             return s;
         });
+    }
+
+    /**
+     * U1 lane d: the untrusted input one memo's narrative was drafted from — the figures package text and the text of
+     * every document CPS sent to the module case (origination's corpus read; unreadable = the screen is incomplete).
+     */
+    NarrativeGuardrails.Untrusted untrustedInput(AiCamMemo memo) {
+        List<Map<String, Object>> docs = memo.getDocumentsJson() == null ? List.of()
+                : readJson(memo.getDocumentsJson(), new TypeReference<List<Map<String, Object>>>() { });
+        boolean anySent = docs.stream().anyMatch(d -> d.get("moduleDocumentId") != null);
+        JsonNode corpus = null;
+        String error = null;
+        if (anySent) {
+            if (intelReads == null) {
+                error = "the document corpus reader is not available";
+            } else {
+                com.helix.decision.client.IntelReadClient.Read r = intelReads.get(
+                        com.helix.decision.client.IntelReadClient.Upstream.ORIGINATION,
+                        "/api/applications/{ref}/documents/corpus", memo.getApplicationReference());
+                if (r.ok()) corpus = r.body();
+                else error = r.reason() == null ? "origination's document corpus could not be read" : r.reason();
+            }
+        }
+        return NarrativeGuardrails.untrusted(memo.getPackageText(), docs, corpus, error);
+    }
+
+    /** U1 lane d: the governed attribution terms; null with the reason in {@code error[0]} when none can be used. */
+    com.helix.common.llm.NarrativeMetricTerms.Terms metricTerms(String[] error) {
+        List<UpstreamClient.MasterRecordDto> recs;
+        try {
+            recs = upstream == null ? null : upstream.mastersStrict(com.helix.common.llm.NarrativeMetricTerms.TYPE);
+        } catch (RuntimeException e) {
+            error[0] = UpstreamErrors.reason(e);
+            return null;
+        }
+        if (recs == null) {
+            error[0] = "config-service is not wired here";
+            return null;
+        }
+        UpstreamClient.MasterRecordDto rec = recs.stream()
+                .filter(r -> com.helix.common.llm.NarrativeMetricTerms.RECORD_KEY.equals(r.recordKey())
+                        && r.jurisdiction() == null)
+                .findFirst().orElse(null);
+        if (rec == null) {
+            // A term list that exists only for a jurisdiction is not the one global record the check reads: say so
+            // (a hold) rather than skip the check without a word. No record at all means no term list in force.
+            List<String> scoped = recs.stream().filter(r -> r.jurisdiction() != null)
+                    .map(r -> r.recordKey() + " (" + r.jurisdiction() + ")").sorted().toList();
+            if (!scoped.isEmpty()) {
+                error[0] = "the " + com.helix.common.llm.NarrativeMetricTerms.TYPE + " record is held for a jurisdiction only ("
+                        + HumanText.list(scoped) + "); the check reads one global DEFAULT record";
+            }
+            return null;
+        }
+        com.helix.common.llm.NarrativeMetricTerms.Terms t = com.helix.common.llm.NarrativeMetricTerms.parse(rec.recordKey(),
+                rec.payload());
+        if (t == null) {
+            error[0] = "the " + com.helix.common.llm.NarrativeMetricTerms.TYPE + " record in force fails its own rules: "
+                    + HumanText.list(com.helix.common.llm.NarrativeMetricTerms.problems(rec.recordKey(), rec.payload()));
+        }
+        return t;
     }
 
     static String withholdTables(String content, int[] count) {
@@ -1056,6 +1165,10 @@ public class AiCamMemoService {
             return c;
         });
         AiCamMemo memo0 = tx.execute(st -> memos.findById(pre.getMemoId()).orElseThrow(() -> ApiException.notFound("memo")));
+        // U1 lane d: the rewrite is screened against the same input, read outside any transaction
+        NarrativeGuardrails.Untrusted untrusted = untrustedInput(memo0);
+        String[] termsError = {null};
+        com.helix.common.llm.NarrativeMetricTerms.Terms terms = metricTerms(termsError);
         // 1. the module first, outside any transaction: the person's text becomes a MANUAL version there
         Integer moduleVersion = pushToModule(memo0, pre, narrative, whyF, actor);
         // 2. then CPS's record, in one short write
@@ -1076,11 +1189,25 @@ public class AiCamMemoService {
             c.setEditedAt(Instant.now());
             c.setEditReason(whyF);
             List<Map<String, Object>> stillFailing = List.of();
+            com.helix.common.llm.LlmSafety safety = NarrativeGuardrails.screen(untrusted, narrative);
+            NarrativeAttributionCheck.Result attr = terms == null ? null
+                    : NarrativeAttributionCheck.check(narrative, readTree(memo.getPackageJson()), terms);
+            c.setPromptSafety(com.helix.common.llm.LlmSafety.block(safety, null));
+            // The attribution on the row describes the text it now holds (the person's), never the text replaced.
+            Map<String, Object> src = c.getSources() == null ? new LinkedHashMap<>() : new LinkedHashMap<>(c.getSources());
+            if (attr != null && attr.checked() > 0) src.put("figureAttribution", attr.asMap());
+            else src.remove("figureAttribution");
+            c.setSources(src);
+            String holdsBefore = c.getHoldReasons();
             if (HELD.equals(c.getStatus())) {
                 // a rewrite: the module's verdicts were about the model's text; CPS's own checks judge the person's
-                stillFailing = NarrativeHolds.textHolds(fc, narrative);
+                stillFailing = new ArrayList<>(NarrativeHolds.textHolds(fc, narrative));
+                stillFailing.addAll(NarrativeGuardrails.holds(safety, untrusted, attr, termsError[0], true));
                 if (stillFailing.isEmpty()) {
+                    // the holds were about the text this rewrite replaced: they leave the row and stay on the
+                    // AICAM_NARRATIVE_EDITED event (holdsBefore). A release, by contrast, keeps them: its text failed.
                     c.setStatus("DRAFT");
+                    c.setHoldReasons(null);
                 } else {
                     c.setHoldReasons(writeJson(stillFailing));
                 }
@@ -1115,7 +1242,11 @@ public class AiCamMemoService {
             d.put("moduleVersionNo", moduleVersion);
             d.put("statusBefore", statusBefore);
             d.put("statusAfter", c.getStatus());
-            if (HELD.equals(statusBefore)) d.put("rewriteStillFails", stillFailing.size());
+            if (HELD.equals(statusBefore)) {
+                d.put("rewriteStillFails", stillFailing.size());
+                d.put("holdsBefore", holdsBefore == null ? List.of()
+                        : readJson(holdsBefore, new TypeReference<List<Map<String, Object>>>() { }));
+            }
             audit.human(actor, "AICAM_NARRATIVE_EDITED", "ProposalCommentary", String.valueOf(id),
                     (HELD.equals(statusBefore) ? "Rewrote held" : "Edited") + " AI CAM narrative '"
                             + c.getModuleSectionName() + "' (v" + next + "): " + whyF, d);

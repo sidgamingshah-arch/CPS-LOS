@@ -62,6 +62,14 @@ import java.util.Set;
 @Component
 public class DoaMatrixValidator {
 
+    /**
+     * U2a: the org masters, read in-process for an org-scoped level ({@code orgUnits} / {@code orgLevels}). Through an
+     * {@link org.springframework.beans.factory.ObjectProvider} so no bean cycle forms; absent (a unit test's
+     * {@code new DoaMatrixValidator()}), an org-scoped level is refused as uncheckable.
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.beans.factory.ObjectProvider<OrgStructureValidator> orgStructure;
+
     public static final String TYPE = "DOA_MATRIX";
 
     /** decision-service {@code Authorities.GRADES}. */
@@ -147,6 +155,7 @@ public class DoaMatrixValidator {
                 // own — the ladder rules below (open-ended top, strictly increasing bands and authorities) are the
                 // unscoped ladder's, which every deal outside a scope still routes on.
                 out.addAll(scopedLevelProblems(tier, asMap));
+                if (com.helix.common.policy.DealSelector.declaresOrg(asMap)) out.addAll(orgUnitProblems(tier, asMap));
                 if (i == n - 1) {
                     out.add(tier + ": the top tier must be an unscoped tier (a scoped level can only precede the ladder)");
                 }
@@ -246,7 +255,7 @@ public class DoaMatrixValidator {
 
         boolean escalates = Boolean.TRUE.equals(p.get("deviation_escalates_one_level"))
                 || "true".equalsIgnoreCase(String.valueOf(p.get("deviation_escalates_one_level")));
-        out.addAll(scopedBelowLadderProblems(levels, escalates, declaredCurrency(p)));
+        out.addAll(scopedBelowLadderProblems(levels, escalates, declaredCurrency(p), intOrNull(p.get("committee_default_quorum"))));
         if (escalates) {
             for (String a : declaredAuthorities) {
                 int at = ESCALATION_LADDER.indexOf(a);
@@ -263,7 +272,8 @@ public class DoaMatrixValidator {
 
     /** The checks a scoped DOA level must pass on its own (Theme K). */
     private static List<String> scopedLevelProblems(String tier, Map<String, Object> level) {
-        List<String> out = new java.util.ArrayList<>(com.helix.common.policy.DealSelector.problems(level, tier));
+        // U2a: routing reads the deal's placement for a level naming an org key, so this path opts in (shape checked).
+        List<String> out = new java.util.ArrayList<>(com.helix.common.policy.DealSelector.problems(level, tier, true));
         Object rawAuth = level.get("authority");
         String authority = rawAuth == null ? null : String.valueOf(rawAuth).trim().toUpperCase(Locale.ROOT);
         String label = tier + " (scoped, " + (authority == null ? "no authority" : authority) + ")";
@@ -294,6 +304,57 @@ public class DoaMatrixValidator {
     }
 
     /**
+     * U2a: every unit an org-scoped level names is an ACTIVE {@code ORG_UNIT} whose payload is switched on, and, with
+     * {@code orgLevels}, every named level is a level of the ACTIVE {@code ORG_STRUCTURE/DEFAULT} and every named unit
+     * is at one of them. Read in-process at each of the validator's four sites (dry run, draft, sign-off, readiness), so
+     * a unit retired between draft and sign-off refuses the sign-off. A malformed code is left to the shape check.
+     */
+    private List<String> orgUnitProblems(String tier, Map<String, Object> level) {
+        List<String> out = new ArrayList<>();
+        OrgStructureValidator org = orgStructure == null ? null : orgStructure.getIfAvailable();
+        String label = tier + " (scoped by org unit)";
+        if (org == null) {
+            out.add(label + ": the org masters cannot be read here, so the units it names cannot be checked");
+            return out;
+        }
+        Map<String, Map<String, Object>> units = org.activeUnits();
+        List<String> levelCodes = org.activeLevels().stream().map(com.helix.common.org.OrgStructurePolicy.Level::code)
+                .toList();
+        List<String> named = orgList(level, "orgUnits", "orgUnit");
+        List<String> namedLevels = orgList(level, "orgLevels", "orgLevel");
+        for (String l : namedLevels) {
+            if (!com.helix.common.org.OrgStructurePolicy.LEVEL_CODE.matcher(l).matches()) continue;
+            if (!levelCodes.contains(l)) {
+                out.add(label + ": orgLevels names " + l + ", which is not a level of the ACTIVE ORG_STRUCTURE/"
+                        + com.helix.common.org.OrgStructurePolicy.STRUCTURE_KEY + " (" + HumanText.list(levelCodes) + ")");
+            }
+        }
+        for (String u : named) {
+            if (!com.helix.common.org.OrgStructurePolicy.UNIT_CODE.matcher(u).matches()) continue;
+            Map<String, Object> rec = units.get(u);
+            if (rec == null) {
+                out.add(label + ": orgUnits names " + u + ", which is not an org unit (no ACTIVE ORG_UNIT record holds it)");
+            } else if (!com.helix.common.org.OrgStructurePolicy.unitActive(rec)) {
+                out.add(label + ": orgUnits names " + u + ", which is retired (active is false)");
+            } else if (!namedLevels.isEmpty() && !namedLevels.contains(String.valueOf(rec.get("level")))) {
+                out.add(label + ": orgUnits names " + u + " at level " + rec.get("level") + ", which is not one of"
+                        + " the orgLevels it names (" + HumanText.list(namedLevels) + ")");
+            }
+        }
+        return out;
+    }
+
+    private static List<String> orgList(Map<String, Object> level, String... keys) {
+        List<String> out = new ArrayList<>();
+        for (String k : keys) {
+            Object v = level.get(k);
+            if (v instanceof String s) out.add(s.trim());
+            else if (v instanceof List<?> l) for (Object o : l) if (o instanceof String s) out.add(s.trim());
+        }
+        return out;
+    }
+
+    /**
      * A SCOPED level may only RAISE the authority (Theme K). A deal's scheme is a tag the RM types at origination, so a
      * scheme- (or segment-, sector-) scoped level whose authority sat below the unscoped ladder's would let the creator
      * of a deal choose a lower approver. The worst case a scoped level can match is the largest amount it can match
@@ -306,7 +367,8 @@ public class DoaMatrixValidator {
      * a level this check passes is never lifted there. Same rank: a committee-class authority outranks an individual
      * one (CRO and CREDIT_COMMITTEE share a rank). The router's lift also holds for a pack activated before this check.
      */
-    private static List<String> scopedBelowLadderProblems(List<?> levels, boolean escalates, String matrixCurrency) {
+    private static List<String> scopedBelowLadderProblems(List<?> levels, boolean escalates, String matrixCurrency,
+                                                          Integer defaultQuorum) {
         List<String> out = new ArrayList<>();
         List<Map<?, ?>> ladder = new ArrayList<>();
         for (Object o : levels) {
@@ -340,9 +402,37 @@ public class DoaMatrixValidator {
                         + " but the unscoped ladder's tier for " + where + " at grade " + grade
                         + " to " + escalate(ladderAuthority) + " — a scoped level may only raise the authority"
                         + " (routing would lift it), so declare an authority that escalates at least as high");
+            } else if (authority.equals(ladderAuthority) && COMMITTEE_CLASS.contains(authority)) {
+                // U2a (a-routing-4): at the SAME committee-class authority a scoped committee may not be smaller than
+                // the ladder's (decision-service DoaRouter.resolve raises it at routing for an older active pack).
+                Map<?, ?> ladderTerms = firstNaming(ladder, authority);
+                int ladderQuorum = effectiveQuorum(ladderTerms, defaultQuorum);
+                int scopedQuorum = effectiveQuorum(level, defaultQuorum);
+                if (scopedQuorum < ladderQuorum) {
+                    out.add(label + ": its committee quorum " + scopedQuorum + " is below the unscoped ladder's "
+                            + ladderQuorum + " for the same authority " + authority + " at " + where + " at grade "
+                            + grade + " — a scoped level may only raise the authority, so its committee may not be"
+                            + " smaller (routing would raise the quorum to " + ladderQuorum + "); declare a quorum of at"
+                            + " least " + ladderQuorum);
+                }
             }
         }
         return out;
+    }
+
+    /** The first unscoped level naming {@code authority} (the level decision-service takes its committee terms from). */
+    private static Map<?, ?> firstNaming(List<Map<?, ?>> ladder, String authority) {
+        for (Map<?, ?> l : ladder) {
+            if (authority.equals(upper(l.get("authority")))) return l;
+        }
+        return null;
+    }
+
+    /** decision-service {@code DoaRouter.committeeQuorum}: max(2, the level's declared quorum, the pack default). */
+    private static int effectiveQuorum(Map<?, ?> level, Integer defaultQuorum) {
+        Integer declared = level == null ? null : intOrNull(level.get("quorum"));
+        int dflt = defaultQuorum == null ? MIN_COMMITTEE_QUORUM : defaultQuorum;
+        return Math.max(MIN_COMMITTEE_QUORUM, Math.max(declared == null ? 0 : declared, dflt));
     }
 
     /**

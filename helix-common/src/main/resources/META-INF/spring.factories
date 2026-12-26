@@ -1,7 +1,11 @@
 # helix-common SSO/security: inject overridable defaults (disable the unused LDAP health probe)
 # ENG-03: HelixRestClients resolves outbound HTTP timeouts from the live environment
 # G1: HELIX_DB=postgres activates the 'postgres' profile (SQLite stays the default; an unknown value refuses to boot)
+# Review 2026-12-23: an unknown or blank helix.security.mode refuses to boot (SECURITY_MODE_UNKNOWN)
+# U2 lane b (M7): helix.deployment.* shipped defaults; an invalid or unknown key refuses to boot (DEPLOYMENT_DEFAULT_INVALID / _UNKNOWN)
 org.springframework.boot.env.EnvironmentPostProcessor=\
 com.helix.common.security.SecurityDefaultsEnvironmentPostProcessor,\
 com.helix.common.db.DatabaseProfileEnvironmentPostProcessor,\
-com.helix.common.http.HttpClientEnvironmentPostProcessor
+com.helix.common.http.HttpClientEnvironmentPostProcessor,\
+com.helix.common.security.SecurityModeEnvironmentPostProcessor,\
+com.helix.common.deployment.DeploymentDefaultsEnvironmentPostProcessor

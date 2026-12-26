@@ -35,6 +35,13 @@
             <groupId>io.micrometer</groupId>
             <artifactId>micrometer-registry-prometheus</artifactId>
         </dependency>
+        <!-- Review 2026-12-23: PathNormalFormScopeTest pins the path normal-form scope against the shipped route
+             table (a block or module route added without its signals fails the build). -->
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>

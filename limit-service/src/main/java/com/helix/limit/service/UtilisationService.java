@@ -151,7 +151,7 @@ public class UtilisationService {
                 "Facility status must be ACTIVE",
                 "Country/sector exposure norms apply");
         String msg = success ? "All validations passed" : "One or more validations failed";
-        return new ValidationResult(success, lineId, msg, checks, round(Money.asDouble(n.available())), FxService.BASE, terms);
+        return new ValidationResult(success, lineId, msg, checks, round(Money.asDouble(n.available())), FxService.base(), terms);
     }
 
     /**
@@ -223,6 +223,12 @@ public class UtilisationService {
             }
         }
 
+        // Theme Q A2: nothing books against a CLOSED (cancelled) line — not a release, not an override. After the
+        // idempotency replay, so a replay of an earlier booking still answers.
+        if (LimitService.STATUS_CLOSED.equals(n.getStatus())) {
+            throw ApiException.conflict("LIMIT_CLOSED: limit line " + n.getReference() + " is CLOSED"
+                    + (n.getClosureRef() == null ? "" : " (" + n.getClosureRef() + ")") + " — nothing books against it");
+        }
         if ("UTILISE".equals(action) || "RESERVE".equals(action)) {
             // Hard stops that override cannot bypass.
             if (!"ACTIVE".equals(n.getStatus())) {
@@ -267,7 +273,10 @@ public class UtilisationService {
         u.setCif(n.getCif());
         u.setAction(action);
         u.setAmount(Money.of(a.amount()));
-        u.setCurrency(a.currency() == null ? n.getCurrency() : a.currency());
+        String stated = a.currency() == null ? n.getCurrency() : a.currency();
+        // U2 lane b, round 3: under a non-shipped base the row records the currency as rate() keyed it (" INR" is INR);
+        // under the shipped base the stated spelling, unchanged.
+        u.setCurrency(FxService.shippedBase() ? stated : FxService.normaliseCurrency(stated));
         u.setBaseAmount(Money.of(amtBase));
         u.setProductProcessor(pp);
         u.setTransactionRef(a.transactionRef());
@@ -289,7 +298,10 @@ public class UtilisationService {
         u.setCif(n.getCif());
         u.setAction(a.action().toUpperCase());
         u.setAmount(Money.of(a.amount()));
-        u.setCurrency(a.currency() == null ? n.getCurrency() : a.currency());
+        String stated = a.currency() == null ? n.getCurrency() : a.currency();
+        // U2 lane b, round 3: under a non-shipped base the row records the currency as rate() keyed it (" INR" is INR);
+        // under the shipped base the stated spelling, unchanged.
+        u.setCurrency(FxService.shippedBase() ? stated : FxService.normaliseCurrency(stated));
         u.setBaseAmount(Money.of(amtBase));
         u.setProductProcessor(pp);
         u.setTransactionRef(a.transactionRef());

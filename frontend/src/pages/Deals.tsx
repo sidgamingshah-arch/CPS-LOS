@@ -6,10 +6,12 @@ import {
   PageHeader, QuickCreate, Select, StatusChip, SubjectLink, humanize, reloadDeals, useAction, useCounterparties,
   useDeals, useFilter, useFocus,
 } from "../ui";
+import { RefusalNotice, useAsync } from "../ui";
 import { mayOriginate } from "../role-scope";
 import { useCodes } from "../code-values";
 import { evalPolicy, useFieldPolicy } from "../field-policy";
 import { PolicyField } from "../policy-field";
+import { BranchPicker, useBranchLabel } from "../org-branch";
 import { term } from "../nomenclature";
 import { EligibilityIntakeNote } from "./EligibilityCard";
 
@@ -54,10 +56,15 @@ export default function Deals() {
   const filterCp = findCp(counterparties, cpFilter);
   // channel:<code> (Theme I) narrows the pipeline to one source channel; channel:NOT_STATED to the rows with none.
   const channelFilter = filter?.startsWith("channel:") ? filter.slice("channel:".length) : undefined;
+  // U3b: "My unit" (opt-in) lists the deals booked in the reader's org unit, read from the server's own scope.
+  const unitView = filter === "unit:mine";
+  const unit = useAsync(() => (unitView ? origination.inUnit(ctx.actor) : Promise.resolve(null)), [unitView, ctx.actor]);
+  // useAsync keeps the last answer while a re-read is in flight: never list a previous reader's unit meanwhile.
+  const listed: any[] = unitView ? (unit.loading ? [] : unit.data?.applications ?? []) : deals;
   const byCp = cpFilter
-    ? deals.filter((d) => d?.counterpartyRef === cpFilter || String(d?.counterpartyId ?? "") === cpFilter
+    ? listed.filter((d) => d?.counterpartyRef === cpFilter || String(d?.counterpartyId ?? "") === cpFilter
       || (filterCp && (d?.counterpartyRef === filterCp.reference || d?.counterpartyId === filterCp.id)))
-    : deals;
+    : listed;
   const rows = channelFilter
     ? byCp.filter((d) => (channelFilter === "NOT_STATED" ? !d?.sourceChannel : d?.sourceChannel === channelFilter))
     : byCp;
@@ -145,6 +152,7 @@ export default function Deals() {
         actions={<>
           <GateButton allowed={canCreate} reason={createReason} onClick={() => openNew(cpFilter)}>+ New deal</GateButton>
           {canCreate && quick}
+          <Button kind="subtle" onClick={() => setFilter("unit:mine")}>My unit's deals</Button>
         </>} />
 
       {cpFilter && (
@@ -165,7 +173,14 @@ export default function Deals() {
         </Notice>
       )}
 
-      {error && !loading && deals.length === 0 ? (
+      {unitView && (unit.error ? <RefusalNotice message={unit.error} /> : unit.data && !unit.loading ? (
+        <Notice kind="info" title={<>Showing the {unit.data.count} deal{unit.data.count === 1 ? "" : "s"} booked in your unit</>}>
+          <div>{unit.data.scope?.statement}</div>
+          <Button kind="subtle" size="sm" onClick={() => setFilter(undefined)}>Show all deals</Button>
+        </Notice>
+      ) : null)}
+
+      {unitView && unit.error ? null : !unitView && error && !loading && deals.length === 0 ? (
         <ErrorState what="the deal pipeline" error={error} status={errorStatus} onRetry={reload} />
       ) : (
         <Card>
@@ -176,9 +191,14 @@ export default function Deals() {
             rows={rows}
             rowKey={(a) => a.reference}
             onRowClick={(a) => openDeal(a.reference)}
-            loading={loading && deals.length === 0}
-            error={error}
-            empty={channelFilter ? (
+            loading={unitView ? (unit.loading || !unit.data) : loading && deals.length === 0}
+            error={unitView ? null : error}
+            empty={unitView ? (
+              // U3b: the unit view's empty answer is about the unit, never the whole pipeline's empty copy.
+              <EmptyState glyph="✦" title="No deals booked in your unit"
+                sub="No deal is booked at a branch in your unit or below it."
+                action={<Button kind="subtle" size="sm" onClick={() => setFilter(undefined)}>Show all deals</Button>} />
+            ) : channelFilter ? (
               // Theme I: a channel filter that matches nothing says so — never the whole pipeline's empty copy.
               <EmptyState glyph="✦" title={`No deals received via ${channelFilter === "NOT_STATED" ? term("no stated channel") : channelLabel(channelFilter)}`}
                 sub="No deal on the pipeline matches this channel filter."
@@ -211,12 +231,13 @@ export default function Deals() {
 const DEAL_LABELS: Record<string, string> = {
   facilityType: "Facility type", requestedAmount: "Requested amount", currency: "Currency", tenorMonths: "Tenor (months)",
   collateralType: "Collateral type", collateralValue: "Collateral value", purpose: "Purpose", scheme: "Scheme",
-  sourceChannel: "Channel",
+  sourceChannel: "Channel", branchCode: "Branch",
 };
 
 type DealForm = {
   facilityType: string; requestedAmount: string; currency: string; tenorMonths: string;
   purpose: string; collateralType: string; collateralValue: string; scheme: string; sourceChannel: string;
+  branchCode: string;
 };
 
 /** The full New-deal form (hoisted: it no longer remounts and loses typed input on a toast). */
@@ -234,12 +255,13 @@ function NewDealModal({ cps, cpLoading, initialCp, onClose, onCreated }: {
   const effectiveCp = cpId || (pre ? String(pre.id) : "");
   const [f, setF] = useState<DealForm>({
     facilityType: "", requestedAmount: "", currency: "", tenorMonths: "",
-    purpose: "", collateralType: "", collateralValue: "", scheme: "", sourceChannel: "",
+    purpose: "", collateralType: "", collateralValue: "", scheme: "", sourceChannel: "", branchCode: "",
   });
   const [errs, setErrs] = useState<Record<string, string>>({});
   // Config-driven field behaviour (FIELD_POLICY): label/help overrides + conditional
   // visibility/required, evaluated against the live form values. Empty policy ⇒ the default form.
   const specs = useFieldPolicy("ORIGINATION_APPLICATION");
+  const branchLabel = useBranchLabel();
   const policy = evalPolicy(specs, f);
   const set = (patch: Partial<DealForm>) => setF((x) => ({ ...x, ...patch }));
 
@@ -282,6 +304,7 @@ function NewDealModal({ cps, cpLoading, initialCp, onClose, onCreated }: {
       collateralValue: secured && f.collateralValue.trim() ? Number(f.collateralValue) : 0,
       ...(f.scheme.trim() ? { scheme: f.scheme.trim().toUpperCase() } : {}),
       ...(f.sourceChannel ? { sourceChannel: f.sourceChannel } : {}),
+      ...(f.branchCode ? { branchCode: f.branchCode } : {}),
     }, ctx.actor), { success: (a: any) => `Created ${a.reference}` });
     if (app?.reference) { await reloadDeals(); onCreated(app.reference); }
   };
@@ -300,11 +323,20 @@ function NewDealModal({ cps, cpLoading, initialCp, onClose, onCreated }: {
       ) : (<>
         <div className="form-grid">
           <Field label="Counterparty" required error={errs.cp ?? null}>
-            <Select value={effectiveCp} onChange={setCpId} placeholder="Select a counterparty" autoSingle={false}
+            <Select value={effectiveCp} placeholder="Select a counterparty" autoSingle={false}
+              onChange={(id) => {
+                // The facility types on offer are the counterparty's jurisdiction's: a type chosen under another one
+                // may not be offered any more, so it is cleared rather than submitted unseen.
+                const was = cps.find((c) => String(c.id) === effectiveCp)?.jurisdiction;
+                const now = cps.find((c) => String(c.id) === id)?.jurisdiction;
+                if (was !== now) set({ facilityType: "" });
+                setCpId(id);
+              }}
               options={cps.map((c) => ({ code: String(c.id), label: cpLabel(c) }))} />
           </Field>
           <PolicyField policy={policy} name="facilityType" label="Facility type" required error={errs.facilityType ?? null}>
             <CodeSelect domain="FACILITY_TYPE" value={f.facilityType} placeholder="Select…"
+              jurisdiction={cps.find((c) => String(c.id) === effectiveCp)?.jurisdiction}
               onChange={(v) => set({ facilityType: v })} />
           </PolicyField>
           <PolicyField policy={policy} name="requestedAmount" label="Requested amount" required error={errs.requestedAmount ?? null}>
@@ -338,7 +370,12 @@ function NewDealModal({ cps, cpLoading, initialCp, onClose, onCreated }: {
           <PolicyField policy={policy} name="sourceChannel" label="Channel" error={errs.sourceChannel ?? null}
             hint="How the request reached the bank. A channel's own deliveries arrive through the intake, not this form.">
             <CodeSelect domain="CHANNEL" value={f.sourceChannel} placeholder="Select…" ariaLabel={term("Channel")}
+              filter={(code) => code !== "PORTAL"}
               onChange={(v) => set({ sourceChannel: v })} />
+          </PolicyField>
+          <PolicyField policy={policy} name="branchCode" label={branchLabel} error={errs.branchCode ?? null}
+            hint="Optional: the branch the deal is booked at. Recorded on the deal; nothing routes on it yet.">
+            <BranchPicker value={f.branchCode} onChange={(v) => set({ branchCode: v })} ariaLabel={term(branchLabel)} />
           </PolicyField>
         </div>
         <EligibilityIntakeNote />

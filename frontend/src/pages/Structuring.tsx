@@ -11,6 +11,7 @@
 
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { amendments, initiation, origination, structure, syndication, fmt } from "../api";
+import { ShariaAmendmentStatus } from "./ShariaAmendmentStatus";
 import { useApp } from "../app-context";
 import { sameActor, sodReason } from "../authz";
 import {
@@ -18,6 +19,7 @@ import {
   GateButton, HumanBadge, KeyValue, LoadingState, NavLink, Notice, PageHeader, Panel, RefusalNotice, RequireDeal,
   Select, Stat, StatGrid, StatusChip, SubjectLink, useAction, useAsync, useCounterparties, useDeals, useFocus,
 } from "../ui";
+import { ReasonCodePicker, chosenReasonCode } from "../components/ReasonCodePicker";
 
 /** Validation finding levels (OK / WARN / ERROR) → chip tone. ERROR is not in the status vocabulary. */
 function FindingChip({ level }: { level: string }) {
@@ -349,6 +351,7 @@ function AmendmentsCard({ refId, ccy, focusId }: { refId: string; ccy: string; f
   const [newAmount, setNewAmount] = useState("");
   const [newTenor, setNewTenor] = useState("");
   const [reason, setReason] = useState("");
+  const [reasonCode, setReasonCode] = useState("");
   const [err, setErr] = useState<Record<string, string>>({});
   const [selected, setSelected] = useState<string | undefined>(focusId);
   const cardRef = useRef<HTMLDivElement>(null);
@@ -377,12 +380,15 @@ function AmendmentsCard({ refId, ccy, focusId }: { refId: string; ccy: string; f
     setErr(e);
     if (Object.keys(e).length) return;
     const body: any = { facilityRef, reason: reason.trim() };
+    // An AMENDMENT_REASON code only when one was chosen: with none the body is the one sent before (no key).
+    const code = chosenReasonCode(reasonCode);
+    if (code) body.reasonCode = code;
     if (newAmount.trim()) body.newAmount = amt;
     if (newTenor.trim()) body.newTenorMonths = ten;
     const a = await run(() => amendments.propose(refId, body, ctx.actor), {
       success: (x: any) => `Amendment proposed — needs ${x.requiredAuthority} to approve`, reload: history.reload,
     });
-    if (a) { setNewAmount(""); setNewTenor(""); setReason(""); setSelected(String(a.id)); }
+    if (a) { setNewAmount(""); setNewTenor(""); setReason(""); setReasonCode(""); setSelected(String(a.id)); }
   }
 
   const describe = (a: any) => {
@@ -423,7 +429,8 @@ function AmendmentsCard({ refId, ccy, focusId }: { refId: string; ccy: string; f
     { key: "change", header: "Change", sortable: false, render: (a) => describe(a) || "—" },
     { key: "requiredAuthority", header: "Authority", render: (a) => <Badge kind="info">{a.requiredAuthority}</Badge> },
     { key: "proposedBy", header: "Proposed by", render: (a) => <span className="ref">{a.proposedBy ?? "—"}</span> },
-    { key: "status", header: "Status", render: (a) => <StatusChip status={a.status} />, value: (a) => a.status ?? "" },
+    { key: "status", header: "Status", render: (a) => <span className="row gap-6"><StatusChip status={a.status} />
+      <ShariaAmendmentStatus reference={refId} amendmentId={a.id} onChange={history.reload} /></span>, value: (a) => a.status ?? "" },
     { key: "_act", header: "", sortable: false, filterable: false, csv: false, render: (a) => {
       if (a.status !== "PROPOSED") return a.decidedBy ? <span className="muted small">by {a.decidedBy}</span> : null;
       const why = sodReason(ctx.actor, { maker: a.proposedBy, rule: "PROPOSER ≠ APPROVER", makerRole: "proposer" });
@@ -465,6 +472,7 @@ function AmendmentsCard({ refId, ccy, focusId }: { refId: string; ccy: string; f
           <Field label="Reason" required error={err.reason ?? null}>
             <input value={reason} onChange={(e) => setReason(e.target.value)} />
           </Field>
+          <ReasonCodePicker type="AMENDMENT_REASON" value={reasonCode} onChange={setReasonCode} />
         </div>
         <div className="row mt-8">
           <Button busy={busy} onClick={propose}>Propose amendment</Button>

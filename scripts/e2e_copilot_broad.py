@@ -25,6 +25,11 @@ broadening did NOT weaken any governance invariant:
      which the Credit Intel UI badges from): false on refusals and ungrounded replies always, and
      false on grounded answers whenever no model is configured.
 
+  H. A DEAL REFERENCE IS NOT A KEYWORD — a reference's random characters can spell a keyword (KYC,
+     PD, ECL, 'top ', 'book this'); crafted, well-formed references that are not on record are asked
+     as 'Summarise <ref>' and each is the ordinary SUMMARY not-found answer, never another intent, a
+     scope refusal or the action guardrail. The twin with a real deal is in e2e_smoke section 14.
+
 It talks to the gateway (:8080) and needs the full stack running. It seeds NO data — the
 book-wide handlers are grounded even on an empty book (an empty list is still a retrieved,
 cited fact), so the grounded/citation assertions hold regardless of what's booked.
@@ -291,6 +296,44 @@ else:
     check("no answer claims llmDrafted=true while the trail records no model call",
           not any(a.get("llmDrafted") is True for a in ANSWERS),
           str([a.get("intent") for a in ANSWERS if a.get("llmDrafted") is True]))
+
+
+print("\n== H. A deal reference in the question never picks the intent, the scope or the guardrail ==")
+# A reference's last six characters are random letters and digits, so a real one can spell a keyword:
+# the batch-2 regression read 'Summarise <ref>' as a KYC question and refused it for an ANALYST. These
+# references are crafted, valid in shape and not on record, so the check is deterministic: each one,
+# read raw, would make a different intent (KYC / RATING / ECL refused or read as another topic), a
+# book-wide reading ('top ') or the action guardrail ('book this'). With the reference left out of the
+# keyword reading every one is the ordinary SUMMARY of a deal the copilot cannot find. The twin with a
+# real deal is in e2e_smoke section 14.
+CRAFTED = [
+    # (reference, question, send the reference field too, what the raw reference would have made it)
+    ("HLX-2026-KYC0D1", "Summarise {ref}", False, "KYC, refused for an ANALYST (the regression's shape)"),
+    ("HLX-2026-KYCPD1", "Summarise {ref}", True, "RATING ('pd')"),
+    ("HLX-2026-ECL0H1", "Summarise {ref}", True, "ECL, refused for an ANALYST"),
+    ("HLX-2026-XYZTOP", "Summarise {ref} now", False, "book-wide ('top '): PORTFOLIO_EXPOSURE, refused"),
+    ("HLX-2026-00BOOK", "Summarise {ref} this week", True, "the action guardrail ('book this')"),
+]
+for cref, template, with_field, raw_reading in CRAFTED:
+    tag = f"[{cref}] "
+    st, app = call("GET", f"/origination/api/applications/{cref}")
+    check(tag + "the crafted reference is not on record (origination 404), so the answer below is the "
+          "ordinary not-found one", st == 404, f"HTTP {st}")
+    st, a = ask(template.format(ref=cref), actor="analyst.user", reference=cref if with_field else None)
+    a = must(st, a, tag + "ask")
+    answer = a.get("answer") or ""
+    check(tag + f"intent is SUMMARY, not {raw_reading}", a.get("intent") == "SUMMARY",
+          f"got {a.get('intent')} / {answer[:100]}")
+    check(tag + "not refused, and never 'outside your role's data scope'",
+          a.get("refused") is False and "outside your role's data scope" not in answer,
+          f"refused={a.get('refused')} reason={a.get('refusalReason')}")
+    check(tag + "the answer is the ordinary not-found one, naming the reference",
+          answer == f"I couldn't find deal {cref}.", answer[:160])
+    ps = a.get("promptSafety") or {}
+    check(tag + "the not-found answer states a MISSING_INFORMATION abstention, ungrounded and not model-drafted",
+          a.get("grounded") is False and a.get("llmDrafted") is False and ps.get("abstained") is True
+          and (ps.get("abstention") or {}).get("kind") == "MISSING_INFORMATION",
+          f"grounded={a.get('grounded')} llmDrafted={a.get('llmDrafted')} promptSafety={ps}")
 
 
 print(f"\n== Copilot broad e2e: {PASS} passed, {FAIL} failed ==")

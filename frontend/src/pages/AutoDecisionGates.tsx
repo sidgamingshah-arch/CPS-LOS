@@ -1,5 +1,5 @@
 /**
- * BDB H.4 / H.6 — the people's acts on an AUTOMATED decline, and the impact preview before a policy activates.
+ * H.4 / H.6 — the people's acts on an AUTOMATED decline, and the impact preview before a policy activates.
  *
  * Override, appeal and the applicant-notice release are decided by decision-service: who may act, the window, the
  * authority the deal would route to (DoA evaluated at the moment of the act) and the segregation of duties (never the

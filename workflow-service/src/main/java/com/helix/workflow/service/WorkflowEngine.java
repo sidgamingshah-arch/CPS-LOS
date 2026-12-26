@@ -232,7 +232,7 @@ public class WorkflowEngine {
                 return new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(f);
             }
             return spreadMakers == null ? null : spreadMakers.application(applicationReference);
-        }).def();
+        }, facilityTypes).def();
         Map<String, List<WorkflowMasterClient.MasterRecordDto>> snap = masterSnapshot(def.stages().stream()
                 .anyMatch(st -> st.get("queueKey") != null && !String.valueOf(st.get("queueKey")).isBlank()));
         DirectoryPin.Pin pin = pinActor(actor);   // the actorType of the MATERIALISED row, read outside (#302)
@@ -1275,13 +1275,46 @@ public class WorkflowEngine {
     public GateView recordApproval(String applicationReference, String stageKey, String outcome,
                                    String approverRole, String rationale, List<String> conditions,
                                    String note, String actor) {
-        return writeTx(applicationReference, actor, null, () -> recordApprovalInTx(applicationReference, stageKey, outcome,
-                approverRole, rationale, conditions, note, actor));
+        return recordApproval(applicationReference, stageKey, outcome, approverRole, rationale, conditions, note,
+                actor, null);
+    }
+
+    /**
+     * {@link #recordApproval} with Theme T's {@code onBehalfOf} (T1a). On a stage declared {@code SHARIA_BOARD_VOTE}
+     * the vote is taken ONLY from a SERVICE principal named on {@code helix.workflow.sharia-vote.recorders}
+     * (decision-service, which ran the Sharia review's own checks first), on behalf of the named scholar; every check
+     * after that reads the scholar. Anyone else voting there directly (a scholar, an unlisted service, an AI agent) is
+     * 403 {@code SHARIA_VOTE_THROUGH_DECISION_ONLY} and nothing is written. On every other stage {@code onBehalfOf} is
+     * 400 {@code ON_BEHALF_NOT_ACCEPTED} (a service never casts a committee vote) and the path is byte-identical.
+     * The scholar is pinned before the transaction opens (#302), so the role and step-up reads replay the pin.
+     */
+    public GateView recordApproval(String applicationReference, String stageKey, String outcome,
+                                   String approverRole, String rationale, List<String> conditions,
+                                   String note, String actor, String onBehalfOf) {
+        String pinned = onBehalfOf != null && !onBehalfOf.isBlank() ? onBehalfOf.strip() : actor;
+        return writeTx(applicationReference, pinned, null, () -> recordApprovalInTx(applicationReference, stageKey,
+                outcome, approverRole, rationale, conditions, note, actor, onBehalfOf));
+    }
+
+    /** The cached facility-type vocabulary, read only for a Sharia stage's {@code when} (Theme T, T1b). */
+    @Autowired(required = false)
+    private com.helix.common.facility.FacilityTypeResolver facilityTypes;
+
+    /** {@code helix.workflow.sharia-vote.recorders}: the SERVICE principals that may record a Sharia vote (T1a). */
+    private java.util.Set<String> shariaVoteRecorders = java.util.Set.of("system.decision-service");
+
+    @Autowired
+    void setShariaVoteRecorders(@Value("${helix.workflow.sharia-vote.recorders:system.decision-service}") String csv) {
+        java.util.Set<String> out = new java.util.LinkedHashSet<>();
+        if (csv != null) {
+            for (String s : csv.split(",")) if (!s.isBlank()) out.add(s.strip().toLowerCase(Locale.ROOT));
+        }
+        this.shariaVoteRecorders = java.util.Set.copyOf(out);
     }
 
     private GateView recordApprovalInTx(String applicationReference, String stageKey, String outcome,
                                         String approverRole, String rationale, List<String> conditions,
-                                        String note, String actor) {
+                                        String note, String actor, String onBehalfOf) {
         if (outcome == null || outcome.isBlank()) {
             throw ApiException.badRequest("An outcome is required to record an approval");
         }
@@ -1314,6 +1347,36 @@ public class WorkflowEngine {
         boolean approving = isApprovingOutcome(outcome);
 
         String actorType = actorTypes.derive(actor);
+        // Theme T (T1a): a stage declared SHARIA_BOARD_VOTE takes its vote ONLY through decision-service's Sharia
+        // review (the listed SERVICE recorder), on behalf of a named scholar; from here on `actor` / `actorType` are
+        // the scholar's. Checked BEFORE the humanGate / autonomy-D checks, which would otherwise refuse the SERVICE
+        // recorder first with a generic 403. Every other stage is byte-identical, and takes no onBehalfOf.
+        String recordedBy = null;
+        if (voteAction(stage) == ProtectedAction.SHARIA_BOARD_VOTE) {
+            String caller = actor.strip();
+            if (!shariaVoteRecorders.contains(caller.toLowerCase(Locale.ROOT))
+                    || actorTypes.kindOf(caller) != com.helix.common.actor.PrincipalKind.SERVICE) {
+                throw ApiException.forbiddenAutonomy("SHARIA_VOTE_THROUGH_DECISION_ONLY: stage " + stageKey
+                        + " is the Sharia board's, and a Sharia opinion is recorded only through the Sharia review "
+                        + "(POST /decision/api/sharia/" + applicationReference + "/opinions), which checks the scholar, "
+                        + "the RM of record, the convener and the round first. '" + caller + "' cannot vote on the "
+                        + "workflow gate directly; nothing was recorded");
+            }
+            if (onBehalfOf == null || onBehalfOf.isBlank()) {
+                throw ApiException.badRequest("onBehalfOf is required: a Sharia board vote is recorded on behalf of "
+                        + "the named scholar who gave it");
+            }
+            recordedBy = caller;
+            actor = onBehalfOf.strip();
+            actorType = actorTypes.derive(actor);
+            if (!"HUMAN".equals(actorType)) {
+                throw ApiException.forbiddenAutonomy("A Sharia board vote is a named scholar's act, and '" + actor
+                        + "' is not a person (" + actorType + "); nothing was recorded");
+            }
+        } else if (onBehalfOf != null && !onBehalfOf.isBlank()) {
+            throw ApiException.badRequest("ON_BEHALF_NOT_ACCEPTED: stage " + stageKey + " takes a vote only from the "
+                    + "person who casts it; onBehalfOf is accepted only on a stage declared SHARIA_BOARD_VOTE");
+        }
         if (stage.isHumanGate() && !"HUMAN".equals(actorType)) {
             throw ApiException.forbiddenAutonomy("Stage " + stageKey
                     + " is human-gated — an approval must be recorded by a HUMAN, got " + actorType);
@@ -1374,6 +1437,7 @@ public class WorkflowEngine {
         appr.setApproving(approving);
         appr.setRationale(rationale);
         appr.setConditions(conditions == null ? List.of() : conditions);
+        appr.setRecordedBy(recordedBy);
         approvals.save(appr);
 
         int needed = Math.max(1, stage.getApprovalQuorum());
@@ -1392,11 +1456,17 @@ public class WorkflowEngine {
         tx.setNote((approving ? "Approval " : "Dissent ") + appr.getOutcome() + " (" + approvalCount
                 + " of " + needed + ")" + (note == null || note.isBlank() ? "" : " — " + note));
         transitions.save(tx);
+        Map<String, Object> recordedDetail = Map.of("stageKey", stageKey, "outcome", appr.getOutcome(),
+                "approving", approving, "approvals", approvalCount, "quorum", needed);
+        if (recordedBy != null) {
+            recordedDetail = new java.util.LinkedHashMap<>(recordedDetail);
+            recordedDetail.put("recordedBy", recordedBy);
+        }
         stampActed(actorType, actor, "WORKFLOW_APPROVAL_RECORDED", applicationReference,
                 appr.getOutcome() + " recorded on gate " + stageKey + " by " + actor
+                        + (recordedBy == null ? "" : " (recorded by " + recordedBy + ")")
                         + " — " + approvalCount + " of " + needed + " approval(s)",
-                Map.of("stageKey", stageKey, "outcome", appr.getOutcome(), "approving", approving,
-                        "approvals", approvalCount, "quorum", needed));
+                recordedDetail);
 
         if (satisfied) {
             stage.setStatus("COMPLETE");

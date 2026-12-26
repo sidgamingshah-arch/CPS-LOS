@@ -17,6 +17,7 @@
 
 import { useEffect, useState } from "react";
 import { docs, fmt, printing } from "../api";
+import { availableLanguages } from "../i18n";
 import { useApp } from "../app-context";
 import { sameActor, sodReason } from "../authz";
 import {
@@ -34,7 +35,15 @@ type GeneratedDocument = {
   title: string;
   html: string;
   clauseOrder: string[];
-  clauses: Record<string, { title: string; text: string; source: string; addedBy?: string; editedBy?: string }>;
+  clauses: Record<string, {
+    title: string; text: string; source: string; addedBy?: string; editedBy?: string;
+    /** A bilingual document only: the clause in each second language (template text, never a model's). */
+    texts?: Record<string, { title?: string; body?: string; source?: string; stale?: boolean; editedBy?: string; trustedHtml?: boolean }>;
+  }>;
+  /** Theme O: the document's languages, English first — present only on a bilingual document. */
+  languages?: string[];
+  /** Theme O: why a document that could have been bilingual is in English only. */
+  languageNote?: string;
   variables: Record<string, unknown>;
   status: "DRAFT" | "CONFIRMED" | "ISSUED" | "WITHDRAWN";
   advisory: string;
@@ -51,6 +60,58 @@ type GeneratedDocument = {
 };
 
 const MIN_WITHDRAW_REASON = 10;
+
+/** A pre-populated schedule renders once, in English, on a bilingual document too (DocGenService.isSchedule). */
+const isSchedule = (source?: string) => String(source ?? "").startsWith("prepopulated:");
+
+/** The second language of a bilingual document, else null. */
+function secondLanguage(doc: GeneratedDocument): string | null {
+  return doc.languages && doc.languages.length > 1 ? doc.languages[1] : null;
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/**
+ * The direction of a bilingual document's second column, as pinned on the document at generation
+ * (variables.documentTexts[lang].direction). Absent or anything but "ltr" reads "rtl" — the server's rule
+ * (DocGenService.documentDirection), so a document generated before U3 keeps its right-to-left column.
+ */
+function secondDirection(doc: GeneratedDocument, lang: string): "ltr" | "rtl" {
+  const all = doc.variables?.documentTexts;
+  const mine = isRecord(all) ? all[lang] : undefined;
+  return isRecord(mine) && mine.direction === "ltr" ? "ltr" : "rtl";
+}
+
+/** The clauses whose second-language text is missing or marked to review — the server's own confirm rule. */
+function incompleteClauses(doc: GeneratedDocument): string[] {
+  const lang = secondLanguage(doc);
+  if (!lang) return [];
+  return doc.clauseOrder.filter((r) => {
+    const cl = doc.clauses[r];
+    if (!cl || isSchedule(cl.source)) return false;
+    const t = cl.texts?.[lang];
+    return !t || !!t.stale;
+  });
+}
+
+/** A language's governed label (LANGUAGE master), else its code. */
+function languageLabel(code: string): string {
+  return availableLanguages().find((l) => l.code === code)?.label ?? code;
+}
+
+/**
+ * The plain text of a stored clause text for the editor. A person's own text (`trustedHtml` false) is returned exactly
+ * as stored — it is never parsed, so markup-like text ("margin < 2%") survives and nothing in it can run. Only the
+ * template's own rendered HTML (`trustedHtml` true, system-authored, values escaped server-side) is reduced to its text,
+ * and that parse happens in an INERT document (DOMParser): no image loads and no handler runs.
+ */
+function plainBody(t?: { body?: string; trustedHtml?: boolean }): string {
+  const body = t?.body;
+  if (!body) return "";
+  if (t?.trustedHtml !== true) return body;
+  const doc = new DOMParser().parseFromString(body.replace(/<br\s*\/?>/gi, "\n"), "text/html");
+  return (doc.body.textContent ?? "").trim();
+}
 
 /** The lane of one clause, read from its own `source` (contract §3.2: AI only when llm-polished). */
 function ClauseSource({ source, addedBy }: { source?: string; addedBy?: string }) {
@@ -162,9 +223,20 @@ function DocumentWorkspace({ doc, reload, onWithdrawn }: { doc: GeneratedDocumen
   // Confirm-locked: a completed two-human sign-off stands behind the document.
   const isLocked = doc.status === "CONFIRMED" || doc.status === "ISSUED";
   const [editing, setEditing] = useState<{ ref: string; text: string } | null>(null);
+  const second = secondLanguage(doc);
+  const secondDir = second ? secondDirection(doc, second) : "rtl";
+  const incomplete = incompleteClauses(doc);
+  const [editingSecond, setEditingSecond] = useState<{ ref: string; title: string; text: string } | null>(null);
+  useEffect(() => { if (!isDraft) setEditingSecond(null); }, [isDraft]);
   useEffect(() => { if (!isDraft) setEditing(null); }, [isDraft]);
 
   const confirmSod = sodReason(ctx.actor, { maker: doc.generatedBy, makerRole: "generator", rule: "GENERATOR ≠ CONFIRMER" });
+  // The bilingual confirm rule, read from the document's own texts: named before the click (the server refuses the
+  // same with BILINGUAL_TEXT_INCOMPLETE).
+  const incompleteReason = second && incomplete.length > 0
+    ? `The ${languageLabel(second)} text of ${incomplete.map((r) => doc.clauses[r]?.title ?? r).join(", ")} is missing or marked to review — edit it, then confirm`
+    : null;
+  const bilingualOnlyPdf = second ? "Bilingual documents print to PDF only" : null;
   const withdrawSod = isLocked
     ? (sameActor(ctx.actor, doc.confirmedBy)
       ? `You (${ctx.actor}) confirmed this document — a third person must withdraw it (SoD)`
@@ -202,6 +274,13 @@ function DocumentWorkspace({ doc, reload, onWithdrawn }: { doc: GeneratedDocumen
     });
   };
 
+  const saveSecond = () => {
+    if (!editingSecond || !second) return;
+    run(() => docs.editClause(doc.id, editingSecond.ref, { text: editingSecond.text, title: editingSecond.title, language: second }, ctx.actor), {
+      success: `${languageLabel(second)} text updated`, reload, onDone: () => setEditingSecond(null),
+    });
+  };
+
   const sub = `Generated by ${doc.generatedBy}`
     + (doc.confirmedBy ? ` · confirmed by ${doc.confirmedBy}${doc.confirmedAt ? ` on ${fmt.dateTime(doc.confirmedAt)}` : ""}` : "")
     + (doc.withdrawnBy ? ` · withdrawn by ${doc.withdrawnBy}${doc.withdrawReason ? ` (${doc.withdrawReason})` : ""}` : "");
@@ -216,6 +295,12 @@ function DocumentWorkspace({ doc, reload, onWithdrawn }: { doc: GeneratedDocumen
             {isLocked && <HumanBadge label="HUMAN CONFIRMS" />}
           </div>
         }>
+        {second && (
+          <div className="small mt-4" data-doc-languages={doc.languages!.join(" ")}>
+            <span className="muted">Languages: </span>{doc.languages!.map(languageLabel).join(" · ")}
+          </div>
+        )}
+        {doc.languageNote && <Notice kind="warn" title="English only">{doc.languageNote}</Notice>}
         {isLocked && (
           <Notice kind="ok" title="Confirm-locked">
             {doc.confirmedBy} confirmed this document; its clauses can no longer change. Next:{" "}
@@ -224,12 +309,21 @@ function DocumentWorkspace({ doc, reload, onWithdrawn }: { doc: GeneratedDocumen
         )}
         <div className="btnrow print-actions mt-8">
           <Button kind="ghost" size="sm" onClick={() => printing.print(printing.documentHtml(doc.id, ctx.actor), ctx.notify)}>Download PDF</Button>
-          <Button kind="ghost" size="sm" onClick={() => printing.downloadDocument(doc.id, "rtf", ctx.actor, ctx.notify)}>Word (.rtf)</Button>
-          <Button kind="ghost" size="sm" onClick={() => printing.downloadDocument(doc.id, "xlsx", ctx.actor, ctx.notify)}>Excel</Button>
+          {bilingualOnlyPdf ? (
+            <>
+              <GateButton kind="ghost" size="sm" allowed={false} reason={bilingualOnlyPdf} reasonInNotice>Word (.rtf)</GateButton>
+              <GateButton kind="ghost" size="sm" allowed={false} reason={bilingualOnlyPdf}>Excel</GateButton>
+            </>
+          ) : (
+            <>
+              <Button kind="ghost" size="sm" onClick={() => printing.downloadDocument(doc.id, "rtf", ctx.actor, ctx.notify)}>Word (.rtf)</Button>
+              <Button kind="ghost" size="sm" onClick={() => printing.downloadDocument(doc.id, "xlsx", ctx.actor, ctx.notify)}>Excel</Button>
+            </>
+          )}
         </div>
         <div className="btnrow mt-8">
           {isDraft && (
-            <GateButton allowed={!confirmSod} reason={confirmSod} busy={busy} onClick={confirm}>Confirm…</GateButton>
+            <GateButton allowed={!confirmSod && !incompleteReason} reason={confirmSod ?? incompleteReason} busy={busy} onClick={confirm}>Confirm…</GateButton>
           )}
           {/* A document confirmed in error must have a route out — so the action stays available past
               the lock, where the server requires a third named human and a recorded reason. */}
@@ -263,6 +357,14 @@ function DocumentWorkspace({ doc, reload, onWithdrawn }: { doc: GeneratedDocumen
                       <div>
                         <div>{cl.title}{cl.editedBy && <span className="small muted"> · edited by {cl.editedBy}</span>}</div>
                         <ClauseSource source={cl.source} addedBy={cl.addedBy} />
+                        {second && !isSchedule(cl.source) && (
+                          <div className="mt-4" lang={second} dir={secondDir}>
+                            {cl.texts?.[second]?.title && <div className="small">{cl.texts[second].title}</div>}
+                          </div>
+                        )}
+                        {second && !isSchedule(cl.source) && incomplete.includes(r) && (
+                          <StatusChip status="TEXT_TO_REVIEW" tone="warn" label={`${languageLabel(second)} text to review`} />
+                        )}
                       </div>
                     );
                   },
@@ -270,7 +372,14 @@ function DocumentWorkspace({ doc, reload, onWithdrawn }: { doc: GeneratedDocumen
                 ...(isDraft ? [{
                   key: "actions", header: "Actions", sortable: false, filterable: false, csv: false, render: (r: string) => (
                     <div className="btnrow">
-                      <Button kind="subtle" size="sm" onClick={() => setEditing({ ref: r, text: doc.clauses[r].text })}>Edit</Button>
+                      <Button kind="subtle" size="sm" onClick={() => { setEditingSecond(null); setEditing({ ref: r, text: doc.clauses[r].text }); }}>Edit</Button>
+                      {second && !isSchedule(doc.clauses[r].source) && (
+                        <Button kind="subtle" size="sm" onClick={() => {
+                          const t = doc.clauses[r].texts?.[second];
+                          setEditing(null);
+                          setEditingSecond({ ref: r, title: t?.title ?? "", text: plainBody(t) });
+                        }}>Edit {languageLabel(second)}</Button>
+                      )}
                       <Button kind="danger" size="sm" busy={busy} onClick={() => removeClause(r, doc.clauses[r].title)}>Remove…</Button>
                     </div>
                   ),
@@ -282,6 +391,22 @@ function DocumentWorkspace({ doc, reload, onWithdrawn }: { doc: GeneratedDocumen
                 <div className="btnrow mt-8">
                   <Button size="sm" busy={busy} disabled={editing.text === doc.clauses[editing.ref]?.text} onClick={saveEdit}>Save clause</Button>
                   <Button kind="ghost" size="sm" onClick={() => setEditing(null)}>Cancel</Button>
+                </div>
+              </Panel>
+            )}
+            {editingSecond && isDraft && second && (
+              <Panel title={`Editing the ${languageLabel(second)} text of “${doc.clauses[editingSecond.ref]?.title ?? editingSecond.ref}”`} className="mt-8">
+                <Field label={`${languageLabel(second)} title`} required>
+                  <input type="text" lang={second} dir={secondDir} value={editingSecond.title}
+                    onChange={(e) => setEditingSecond({ ...editingSecond, title: e.target.value })} />
+                </Field>
+                <Field label={`${languageLabel(second)} text`} required hint="Template text, never a model's. Figures and names stay left to right.">
+                  <textarea lang={second} dir={secondDir} rows={6} value={editingSecond.text} aria-label={`${languageLabel(second)} clause text`}
+                    onChange={(e) => setEditingSecond({ ...editingSecond, text: e.target.value })} />
+                </Field>
+                <div className="btnrow mt-8">
+                  <Button size="sm" busy={busy} disabled={!editingSecond.text.trim() || !editingSecond.title.trim()} onClick={saveSecond}>Save {languageLabel(second)} text</Button>
+                  <Button kind="ghost" size="sm" onClick={() => setEditingSecond(null)}>Cancel</Button>
                 </div>
               </Panel>
             )}

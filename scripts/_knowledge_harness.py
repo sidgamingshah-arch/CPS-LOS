@@ -251,6 +251,15 @@ def knowledge_provider():
                         break
                 if pick:
                     break
+            if shape.startswith("cite_label:"):
+                # cite the first safe sentence of the passage whose fence label names the given text (U3 lane c)
+                want = shape.split(":", 1)[1]
+                for n, label, text in PASSAGE.findall(user or ""):
+                    if want in label:
+                        for s in re.split(r"(?<=[.!?])\s+", text.strip()):
+                            if s and not SAFE.search(s):
+                                return f"{s.rstrip('.')} [P{int(n)}]."
+                return "ABSTAIN(MISSING_INFORMATION): no passage carries that label"
             if shape == "cited":
                 return f"{pick[1]} [P{pick[0]}]." if pick else "ABSTAIN(MISSING_INFORMATION): nothing citable"
             if shape == "uncited":

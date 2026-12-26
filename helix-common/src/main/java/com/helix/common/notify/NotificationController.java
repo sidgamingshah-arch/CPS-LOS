@@ -30,14 +30,23 @@ public class NotificationController {
     private final AuditService audit;
     private final ObjectProvider<QueryService> queries;
     private final ObjectProvider<NotificationTemplateResolver> templates;
+    private final com.helix.common.cache.ClusterCacheInvalidation bus;
 
     public NotificationController(NotificationService notifications, AuditService audit,
                                   ObjectProvider<QueryService> queries,
-                                  ObjectProvider<NotificationTemplateResolver> templates) {
+                                  ObjectProvider<NotificationTemplateResolver> templates,
+                                  com.helix.common.cache.ClusterCacheInvalidation bus) {
         this.notifications = notifications;
         this.audit = audit;
         this.queries = queries;
         this.templates = templates;
+        this.bus = bus;
+        // A notice drops the snapshots (as this endpoint does); a resync after a (re)LISTEN only expires them, so a
+        // refresh that fails still serves the held templates and routes.
+        bus.register("notification-templates", notifications::invalidateTemplateCache, () -> {
+            NotificationTemplateResolver r = templates.getIfAvailable();
+            if (r != null) r.expire();
+        });
     }
 
     @GetMapping
@@ -116,7 +125,9 @@ public class NotificationController {
      */
     @PostMapping("/template-cache/invalidate")
     public Map<String, Object> invalidateTemplateCache() {
-        return Map.of("invalidated", notifications.invalidateTemplateCache());
+        boolean invalidated = notifications.invalidateTemplateCache();
+        bus.publish("notification-templates");
+        return Map.of("invalidated", invalidated);
     }
 
     /**

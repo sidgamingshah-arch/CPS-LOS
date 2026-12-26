@@ -64,7 +64,7 @@ public class DecisionService {
      * holding the connection: reads and every other service's callbacks proceed while a route waits on its
      * upstream reads or a vote waits on the workflow engine. Fair, and bounded ({@link #ROUTE_LOCK_WAIT_SECONDS}).
      */
-    /** The credit-route lock's name (BDB H.5: the kill switch takes the same lock to suspend at once). */
+    /** The credit-route lock's name (H.5: the kill switch takes the same lock to suspend at once). */
     public static final String ROUTE_LOCK = "decision.credit-route";
     private final String routeLock = ROUTE_LOCK;
     /**
@@ -98,11 +98,11 @@ public class DecisionService {
     @org.springframework.beans.factory.annotation.Autowired
     private ReasonCodeGuard reasonCodeGuard;
 
-    /** BDB H.3: the automated decision path (absent in a slice test: every route REFERs). */
+    /** H.3: the automated decision path (absent in a slice test: every route REFERs). */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private AutoDecisionService autoDecision;
 
-    /** BDB H.5: QA sampling of automated decisions (optional, like the automated lane itself). */
+    /** H.5: QA sampling of automated decisions (optional, like the automated lane itself). */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private AutoDecisionQaService autoDecisionQa;
 
@@ -193,7 +193,7 @@ public class DecisionService {
         } finally {
             held.close();
         }
-        // BDB H.5: an automated decision is considered for QA sampling AFTER the credit-route lock is released (its
+        // H.5: an automated decision is considered for QA sampling AFTER the credit-route lock is released (its
         // config / workflow calls must not hold up other routes or the kill switch). Deterministic; a failure is
         // deferred to the QA sweep and never touches the decision.
         if (autoDecisionQa != null && routed != null && "AUTOMATED".equals(String.valueOf(routed.getDecisionMode()))) {
@@ -203,7 +203,7 @@ public class DecisionService {
     }
 
     /**
-     * BDB H.4: how an override / appeal of an AUTOMATED decline routes the case to people. The ordinary route runs, with
+     * H.4: how an override / appeal of an AUTOMATED decline routes the case to people. The ordinary route runs, with
      * three differences only: the automated lane is not evaluated (a person reviews it), the automated decline named
      * here does not close the case for this one route ({@link #refuseRouteAfterDecline}), and the new row names it in
      * {@code supersedesDecisionId} (the automated row is never edited). {@code beforeWrite} sees the routing — the DoA
@@ -221,7 +221,7 @@ public class DecisionService {
     }
 
     /**
-     * BDB H.4: the route of an override / appeal, under the route lock (re-entrant: the reversal service already holds
+     * H.4: the route of an override / appeal, under the route lock (re-entrant: the reversal service already holds
      * it across its whole act). See {@link ReversalRoute}.
      */
     public CreditDecision routeReversal(String reference, String actor, ReversalRoute reversal) {
@@ -243,7 +243,7 @@ public class DecisionService {
         }
     }
 
-    /** BDB H.4: the route lock, held by an override / appeal across its whole act (re-entrant with route / decide). */
+    /** H.4: the route lock, held by an override / appeal across its whole act (re-entrant with route / decide). */
     public com.helix.common.db.ClusterLock.Held acquireRouteLock(String reference) {
         try {
             com.helix.common.db.ClusterLock.Held held = clusterLock.acquire(routeLock,
@@ -268,7 +268,7 @@ public class DecisionService {
     }
 
     /**
-     * BDB H.4: the DoA an override / appeal of the automated decline {@code supersedesDecisionId} would route the case
+     * H.4: the DoA an override / appeal of the automated decline {@code supersedesDecisionId} would route the case
      * to NOW — the reversal route's own reads and resolution, every refusal included, WITHOUT the credit-route lock and
      * writing nothing (no decision row, no committee convened, no automated lane). For the gates' readiness read and the
      * reversal service's pre-check; the reversal's real route reads and resolves again under the lock and re-checks
@@ -280,7 +280,7 @@ public class DecisionService {
     }
 
     /**
-     * BDB week 3: the DoA tier an automated approval is checked against — the ordinary router, run dry on what the
+     * Week 3: the DoA tier an automated approval is checked against — the ordinary router, run dry on what the
      * route read, on a COPY of the routing basis ({@link #resolveRoute} records eligibility / scoped level / norms on
      * the basis it is handed, and the route's own basis must stay as it was). Asked for lazily by the automated lane,
      * only for an APPROVE_AND_DECLINE pack whose evaluation says AUTO_APPROVE, so no other route runs it. A refusal
@@ -348,9 +348,9 @@ public class DecisionService {
         RulePackDto doaPack = reads.doaPack();
         RoutedExposure exposure = reads.exposure();
         com.helix.common.policy.DealSelector.Facts dealFacts = reads.dealFacts();
-        // BDB H.3: the automated decision path, under the route lock. OFF (shipped), out of scope, missing
+        // H.3: the automated decision path, under the route lock. OFF (shipped), out of scope, missing
         // evidence, suspended, unreadable: REFER — the routing below is unchanged. DECLINE_ONLY may decline here.
-        // BDB H.4: an override / appeal routes to people — the automated lane is not evaluated again. Nor does a
+        // H.4: an override / appeal routes to people — the automated lane is not evaluated again. Nor does a
         // DECIDING lane run on any later route of a deal a person has taken over (an override or an appeal superseded
         // its automated decline): people decide it from then on (AutoDecisionService#evaluate). A local read, before
         // anything is written; false on every deal no automated decline was ever reversed on, so their routes are
@@ -512,10 +512,10 @@ public class DecisionService {
 
         // Theme K: the deal's configuration dimensions, for a DOA_MATRIX level scoped by segment / facility type /
         // scheme / sector / amount band (a pack with no scoped level routes exactly as before).
-        com.helix.common.policy.DealSelector.Facts dealFacts = dealFacts(inputs, exposure);
+        com.helix.common.policy.DealSelector.Facts dealFacts = orgPlacement.place(dealFacts(inputs, exposure), reference, doaPack, exposure.basis());
         shariaGate(reference, risk, exposure, dealFacts);
 
-        // BDB H.1: origination's eligibility verdict, read strictly (502 on an outage). No applicable policy
+        // H.1: origination's eligibility verdict, read strictly (502 on an outage). No applicable policy
         // (every shipped deployment: the seeded policies are inactive) leaves the route byte-identical.
         Map<String, Object> eligibility = upstream.eligibilityVerdict(reference);
         return new RouteReads(priorRow, prior, reversing, inputs, risk, spreadVersions, deviations, doaPack,
@@ -559,7 +559,7 @@ public class DecisionService {
             exposure.basis().put("scopedDoaLevel", resolution.scopedLevel());
         }
         // A breached norm lifts the authority to the one the norm names (no breach: `routed` itself, unchanged).
-        ExposureNormEscalation.Outcome norms = normEscalation.apply(routed, normsSection, doaPack, dealFacts);
+        ExposureNormEscalation.Outcome norms = normEscalation.apply(routed, normsSection, doaPack, dealFacts, risk.rating().finalGrade());
         exposure.basis().put("exposureNorms", norms.section());
         // Roadmap D1: routed on the bank system's grade of record. Recorded only in the EXTERNAL lane, so a route in
         // INTERNAL_OF_RECORD keeps exactly the basis it always had.
@@ -637,7 +637,7 @@ public class DecisionService {
         // Only when a scoped DOA level matched (Theme K), so a ladder route's trail detail is unchanged.
         Object scopedLevel = exposure.basis().get("scopedDoaLevel");
         if (scopedLevel != null) routedDetail.put("scopedDoaLevel", scopedLevel);
-        // BDB H.4: only on the route of an override / appeal, so every other route's trail detail is unchanged.
+        // H.4: only on the route of an override / appeal, so every other route's trail detail is unchanged.
         if (saved.getSupersedesDecisionId() != null) {
             routedDetail.put("supersedesDecisionId", saved.getSupersedesDecisionId());
             routedDetail.put("autoReversalId", saved.getAutoReversalId());
@@ -819,12 +819,12 @@ public class DecisionService {
             return out;
         }
         // The preview resolves the tier on the same deal facts the route uses (scoped DOA levels, Theme K).
-        com.helix.common.policy.DealSelector.Facts previewFacts = dealFacts(inputs, exposure);
+        com.helix.common.policy.DealSelector.Facts previewFacts = orgPlacement.place(dealFacts(inputs, exposure), reference, doaPack, out);
         DoaRouter.Resolution resolution = router.resolve(exposure.amount(), risk.rating().finalGrade(),
                 !deviationsOf(risk).isEmpty(), doaPack, previewFacts);
         DoaRouter.Routing routed = resolution.routing();
         if (resolution.scopedLevel() != null) out.put("scopedDoaLevel", resolution.scopedLevel());
-        ExposureNormEscalation.Outcome norms = normEscalation.apply(routed, section, doaPack, previewFacts);
+        ExposureNormEscalation.Outcome norms = normEscalation.apply(routed, section, doaPack, previewFacts, risk.rating().finalGrade());
         DoaRouter.Routing routing = router.enforceCommitteeClass(norms.routing(), doaPack.payload());
         out.put("exposureNorms", norms.section());
         out.put("routedOnGrade", risk.rating().finalGrade());
@@ -1032,7 +1032,7 @@ public class DecisionService {
      * rating means the rating predates the spread of record, so the deal is refused (409) until it is
      * re-rated. The version chain is read strictly (502); a rating with no computation time cannot be shown
      * to be current and is refused too. Returns the chain it read (the automated lane pins the spread of record
-     * from it, BDB H.0 rule 5), so it is not read twice.
+     * from it, H.0 rule 5), so it is not read twice.
      */
     private com.fasterxml.jackson.databind.JsonNode refuseStaleRating(String reference, UpstreamClient.RatingDto rating) {
         Instant ratedAt = instant(rating.createdAt());
@@ -2087,7 +2087,7 @@ public class DecisionService {
      * directory resolves to no roles and is denied.
      */
     /**
-     * BDB H.4: the role by which {@code actor} holds at least {@code requiredAuthority} (decide's own rank rule), for an
+     * H.4: the role by which {@code actor} holds at least {@code requiredAuthority} (decide's own rank rule), for an
      * override checked BEFORE anything is written. Unlike decide, a directory that cannot answer is refused (502): an
      * override reverses a signed policy's decision and is never admitted on an unverified authority.
      */
@@ -2184,6 +2184,7 @@ public class DecisionService {
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ShariaReviewService shariaReviews;
+    @org.springframework.beans.factory.annotation.Autowired(required = false) private DoaOrgPlacement orgPlacement;
 
     /**
      * Theme T: the Sharia gate, inside {@link #readRoute} so it stops every route (automated, human, an H.4 override /
@@ -2217,7 +2218,7 @@ public class DecisionService {
     }
 
     /**
-     * BDB H.7: the request {@link #routeAutomatedOnly} is serving (set only for its call of {@link #routeUnlocked}). With
+     * H.7: the request {@link #routeAutomatedOnly} is serving (set only for its call of {@link #routeUnlocked}). With
      * it set, a route stops right after the automated lane: an automated decision is returned, and a REFER returns null
      * with nothing past the lane written — no credit decision, approval-queue item, committee, workflow or lifecycle.
      */
@@ -2229,7 +2230,7 @@ public class DecisionService {
     }
 
     /**
-     * BDB H.7: a channel's instant decision — ONLY the automated lane, under the route lock exactly as {@link #initiate}
+     * H.7: a channel's instant decision — ONLY the automated lane, under the route lock exactly as {@link #initiate}
      * takes it. Every refusal of the route's reads applies unchanged and the automated lane runs unchanged; a REFER
      * returns null and routes nothing (the RM of record routes the deal as a person: the router of record is the SoD
      * exclusion, so a channel never routes). SHADOW records no shadow row here (it is recorded on the person's route).
@@ -2274,7 +2275,7 @@ public class DecisionService {
     }
 
     /**
-     * BDB H.7: what {@link #routeAutomatedOnly} answers — the automated decision (null on REFER: nothing was routed),
+     * H.7: what {@link #routeAutomatedOnly} answers — the automated decision (null on REFER: nothing was routed),
      * whether that decision was already of record before the call (the lane handed back an existing one, e.g. the same
      * facts under the same pack: a repeat, never a new decision), and on a REFER the evaluation the lane itself used
      * ({@code evaluated}: its pack, mode and REFER row; null when the lane read no pack) — review fix a-r2-5.

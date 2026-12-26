@@ -1,0 +1,61 @@
+{{- $cat := .Files.Get "files/services.json" | fromJson }}
+{{- range $name, $svc := $cat.services }}
+{{- if ne $svc.kind "MODULE" }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "helix.labels" (dict "name" $name "kind" $svc.kind) | nindent 4 }}
+spec:
+  replicas: {{ $svc.desiredCount }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      {{- include "helix.selectorLabels" (dict "name" $name) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "helix.labels" (dict "name" $name "kind" $svc.kind) | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        {{- include "helix.podSecurity" $svc | nindent 8 }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              {{- include "helix.selectorLabels" (dict "name" $name) | nindent 14 }}
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "helix.selectorLabels" (dict "name" $name) | nindent 14 }}
+      containers:
+        - name: {{ $name }}
+          image: {{ include "helix.image" (dict "name" $name "Values" $.Values) | quote }}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: {{ $svc.port }}
+              protocol: TCP
+          env:
+            {{- include "helix.env" (dict "svc" $svc "Values" $.Values) | nindent 12 }}
+          resources:
+            {{- include "helix.resources" $svc | nindent 12 }}
+          securityContext:
+            {{- include "helix.containerSecurity" $svc | nindent 12 }}
+          {{- include "helix.probes" $svc | nindent 10 }}
+{{- end }}
+{{- end }}

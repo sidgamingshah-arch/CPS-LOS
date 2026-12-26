@@ -14,6 +14,7 @@
  */
 import { useMemo, useState } from "react";
 import { decisionMemory, fmt, type MemoryFilters } from "../api";
+import { HybridNote, RetrievalBadge, withFoundBy } from "./hybrid-retrieval";
 import { useApp } from "../app-context";
 import { CAPABILITY_CONTROLS } from "../screens";
 import {
@@ -29,8 +30,9 @@ const label = (s?: string | null) => (s ? String(s).replace(/_/g, " ").toLowerCa
 function ScopeNotice({ scope }: { scope?: any }) {
   if (!scope) return null;
   return (
-    <Notice kind={scope.level === "BANK_WIDE" ? "info" : "warn"} title={scope.level === "BANK_WIDE" ? "Scope · bank-wide" : "Scope · your book only"}>
+    <Notice kind={scope.level === "BANK_WIDE" ? "info" : "warn"} title={scope.level === "BANK_WIDE" ? "Scope · bank-wide" : scope.level === "OWN_UNIT" ? "Scope · your unit" : "Scope · your book only"}>
       {scope.statement}
+      {scope.unitNote ? <> {scope.unitNote}</> : null}
     </Notice>
   );
 }
@@ -273,7 +275,7 @@ function CitedSentences({ sentences }: { sentences?: any[] }) {
 function AnswerBlock({ a }: { a: any }) {
   const chip = a.mode === "DRAFTED"
     ? <ProvenanceBadge modelDrafted={a.llmDrafted} aiLabel="AI · DRAFTED FROM CITED PASSAGES" />
-    : a.mode === "PASSAGES_ONLY" ? <DeterministicBadge label="RANKED PASSAGES · BM25" /> : <StatusChip status="ABSTAINED" label="NOT ANSWERED" />;
+    : a.mode === "PASSAGES_ONLY" ? <RetrievalBadge hybrid={a.retrieval?.hybrid} fallbackLabel="RANKED PASSAGES · BM25" /> : <StatusChip status="ABSTAINED" label="NOT ANSWERED" />;
   return (
     <Card title={a.question} sub={a.statement} right={chip}>
       <div className="stack">
@@ -283,12 +285,13 @@ function AnswerBlock({ a }: { a: any }) {
           ["Stated by", a.abstention.by === "MODEL" ? "the model" : "the platform"]]} />}
         <CitedSentences sentences={a.answer} />
         <DataTable id="memory-answer-passages" minimal rows={a.passages ?? []} rowKey={(p: any, i?: number) => `${p.marker}-${i}`}
-          columns={[
+          columns={withFoundBy<any>([
             { key: "marker", header: "", render: (p: any) => <span className="mono">{p.marker}</span> },
             { key: "label", header: "Cited", render: (p: any) => <span className="stack"><span>{p.label}</span>
               <span className="muted small mono">{p.citationPath ?? p.section}{p.proposalVersion ? ` · v${p.proposalVersion}` : ""}</span></span> },
             { key: "quote", header: "Text", render: (p: any) => <span className="small">“{p.quote}”</span> },
-          ]} empty={<span className="muted">Nothing retrieved.</span>} />
+          ], a.retrieval?.hybrid)} empty={<span className="muted">Nothing retrieved.</span>} />
+        <HybridNote hybrid={a.retrieval?.hybrid} />
       </div>
     </Card>
   );

@@ -48,6 +48,10 @@ public class IslamicPricingService {
     @Autowired(required = false)
     private FacilityTypeResolver facilityTypes;
 
+    /** Theme T6: the Musharaka profit-sharing ratio is read from origination's confirmed terms, strictly. */
+    @Autowired(required = false)
+    private com.helix.risk.client.OriginationClient origination;
+
     /** One facility as the engine prices it (the application's own request when the deal lists no facility). */
     record Line(String reference, String facilityType, Double amount, String currency, Integer tenorMonths) { }
 
@@ -90,14 +94,56 @@ public class IslamicPricingService {
         out.put("packVersion", pack.version());
         out.put("profitRate", recommendedRate);
         out.put("profitRateBasis", "The profit rate is the recommended rate of record; no second rate is computed.");
+        // T6: a deal holding a Musharaka reads its confirmed terms of record STRICTLY (502, nothing priced); a deal
+        // without one makes no read, so its block is byte-identical.
+        Map<String, com.helix.risk.client.OriginationClient.IslamicTermDto> termsByFacility = new java.util.HashMap<>();
+        if (contracts.contains(IslamicContract.MUSHARAKA)) {
+            if (origination == null) {
+                throw new ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY, "the Musharaka profit-sharing "
+                        + "terms of " + reference + " cannot be read (no origination client); nothing was priced");
+            }
+            for (com.helix.risk.client.OriginationClient.IslamicTermDto t : origination.islamicTerms(reference)) {
+                if (t.facilityRef() != null && "PROFIT_SHARING_RATIO".equals(t.termKey())) termsByFacility.put(t.facilityRef(), t);
+            }
+        }
         List<Map<String, Object>> facilities = new ArrayList<>();
         for (Line l : lines) {
             IslamicContract c = IslamicContract.of(facilityTypes, l.facilityType());
-            facilities.add(facility(l, c, IslamicPricingSchema.methodFor(payload, c), recommendedRate));
+            Map<String, Object> f = facility(l, c, IslamicPricingSchema.methodFor(payload, c), recommendedRate);
+            if (c == IslamicContract.MUSHARAKA && l.reference() != null) statedRatio(f, termsByFacility.get(l.reference()));
+            facilities.add(f);
         }
         out.put("facilities", facilities);
         out.put("deterministic", true);
         return out;
+    }
+
+    /**
+     * T6: a Musharaka facility with a confirmed profit-sharing ratio states it with its source; without one the
+     * week-3 NOT_STATED entry stays word for word.
+     */
+    private static void statedRatio(Map<String, Object> f, com.helix.risk.client.OriginationClient.IslamicTermDto t) {
+        if (t == null || t.bankShare() == null || t.customerShare() == null) return;
+        @SuppressWarnings("unchecked")
+        Map<String, Object> figures = (Map<String, Object>) f.get("figures");
+        Map<String, Object> ratio = new LinkedHashMap<>();
+        ratio.put("bank", t.bankShare());
+        ratio.put("customer", t.customerShare());
+        figures.put("profitSharingRatio", ratio);
+        f.put("status", STATED);
+        f.remove("notStated");
+        f.remove("reason");
+        Map<String, Object> source = new LinkedHashMap<>();
+        source.put("termId", t.id());
+        source.put("termKey", t.termKey());
+        source.put("sourceDocumentId", t.sourceDocumentId());
+        source.put("sourceSha256", t.sourceSha256());
+        source.put("enteredBy", t.enteredBy());
+        source.put("confirmedBy", t.confirmedBy());
+        source.put("confirmedAt", t.confirmedAt());
+        source.put("read", "GET /origination/api/applications/{ref}/islamic-terms");
+        f.put("profitSharingRatioSource", source);
+        f.put("lossSharing", "Losses follow the partners' capital contributions; they are never an entered term.");
     }
 
     private static List<Line> lines(CreditInputsDto in) {

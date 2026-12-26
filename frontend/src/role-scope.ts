@@ -104,13 +104,14 @@ export const FALLBACK: RoleWorkspaceMap = {
   // CREDIT_COMMITTEE, COMPLIANCE, PORTFOLIO; the CRO sees everything). A role without it (CAD / loan / treasury ops,
   // the LIE, collections) never meets a tab that can only answer 403. The workbench selftest reads the action's roles
   // from ProtectedAction.java and fails when this grant and the server's set drift apart.
+  // The Dashboard Designer (dashboarddesigner, U5) runs every widget as the reader under ProtectedAction.REPORT_RUN, so it is an ITEM of exactly the entries whose role holds that action as shipped (RM, RM_HEAD, CREDIT_OPS, CREDIT_OFFICER, CREDIT_COMMITTEE).
   // Proposal Commentary is drafted by the relationship side too, so the RM keeps it as an item (it left the
   // always-in-scope Overview set: a portfolio or compliance identity no longer meets a lone "Proposal Commentary").
   // The Workflow Tracker is an item for both: the deal's owning RM is the only person who may withdraw its workflow
   // (owner decision 2026-12-03), and the RM head reassigns an absent owner, so both must be able to open it.
   // Facility Assessment (Theme B1-B3) is an item for the RM too: a read of the assessed limits against what the RM
   // proposed (the analyst runs it; a credit officer confirms it).
-  // Quick decision (BDB H.7): both hold auto-decision-quote, an indicative read of the automated-decision policy.
+  // Quick decision (H.7): both hold auto-decision-quote, an indicative read of the automated-decision policy.
   // Channel Intake (Theme I): the register is read under channel-intake-review (RM, RM_HEAD, CREDIT_OPS,
   // CREDIT_OFFICER, CREDIT_HEAD, COMPLIANCE) and its one gate is an originating role's, so it is an item of exactly
   // those entries; the analyst (originate, no channel-intake-review) would meet only a 403. A see-all identity (the
@@ -118,25 +119,25 @@ export const FALLBACK: RoleWorkspaceMap = {
   // above, as it reaches every other action-gated screen (Quick decision, Data protection, Branding, API usage): the
   // register then renders ONE refusal notice naming the review role, never an empty table (review a-r2-13 kept this
   // rather than add a per-screen exception to the see-all escape; channel_intake_ui.mjs §6 asserts the notice).
-  RM:               { groups: [GROUP_ORIGINATE], items: ["commentary", "workflowtracker", "assessment", "autodecisionquote", "channelintake"], landing: "home" },
-  RM_HEAD:          { groups: [GROUP_ORIGINATE], items: ["commentary", "workflowtracker", "portfoliodashboard", "autodecisionquote", "channelintake"], landing: "home" },
+  RM:               { groups: [GROUP_ORIGINATE], items: ["commentary", "workflowtracker", "assessment", "autodecisionquote", "channelintake", "dashboarddesigner"], landing: "home" },
+  RM_HEAD:          { groups: [GROUP_ORIGINATE], items: ["commentary", "workflowtracker", "portfoliodashboard", "autodecisionquote", "channelintake", "dashboarddesigner"], landing: "home" },
   ANALYST:          { groups: [GROUP_ORIGINATE, GROUP_ASSESS], landing: "home" },
   // Disbursement & CPs (owner default, reversible — docs/CASE-NAV-PLAN.md §14 Q2): CREDIT_OPS holds
   // DISBURSEMENT_REQUEST (ProtectedAction.java:18), so the drawdown request screen is in its scope.
-  CREDIT_OPS:       { groups: [GROUP_ORIGINATE, GROUP_ASSESS], items: ["disbursement", "portfoliodashboard", "channelintake"], landing: "home" },
+  CREDIT_OPS:       { groups: [GROUP_ORIGINATE, GROUP_ASSESS], items: ["disbursement", "portfoliodashboard", "channelintake", "dashboarddesigner"], landing: "home" },
   // The spread's checker: Confirm spread is a maker-checker gate whose maker is the analyst (or the
   // adopter of a FinExtract batch), so the credit officer who confirms it needs the grid itself.
   // Disbursement & CPs (same owner default): CREDIT_OFFICER holds DISBURSEMENT_AUTHORIZE (ProtectedAction.java:21).
   // Deal Pipeline (owner default, reversible — docs/NAV-REDESIGN.md §2.2): the list is how a case worker FINDS a
   // case; it is a read, and originating stays refused to these roles (ProtectedAction.ORIGINATE; + New deal hidden).
-  // Automated Decision Monitoring (BDB H.5): the credit officer reviews the QA sample of automated decisions there.
-  CREDIT_OFFICER:   { groups: [GROUP_ASSESS], items: ["spreading", "disbursement", "deals", "autodecisionmonitor", "portfoliodashboard", "channelintake"], landing: "home" },
-  CREDIT_COMMITTEE: { groups: [GROUP_ASSESS], items: ["deals", "portfoliodashboard"], landing: "home" },
+  // Automated Decision Monitoring (H.5): the credit officer reviews the QA sample of automated decisions there.
+  CREDIT_OFFICER:   { groups: [GROUP_ASSESS], items: ["spreading", "disbursement", "deals", "autodecisionmonitor", "portfoliodashboard", "channelintake", "dashboarddesigner"], landing: "home" },
+  CREDIT_COMMITTEE: { groups: [GROUP_ASSESS], items: ["deals", "portfoliodashboard", "dashboarddesigner"], landing: "home" },
   // Compliance is a control function (2nd/3rd line): oversight of governance + audit, NOT origination.
   // The backend also blocks a COMPLIANCE actor from originating (ProtectedAction.ORIGINATE).
   // Counterparties (owner default, reversible — docs/NAV-REDESIGN.md §2.2): screening dispositions and the CDD / KYC
   // sign-off are compliance's own acts (creator ≠ signer is enforced server-side), so the screen they live on is in scope.
-  COMPLIANCE:       { groups: [GROUP_PORTFOLIO], items: ["governance", "audit", "notifications", "counterparties", "dataprotection", "accessreport", "portfoliodashboard", "channelintake"], landing: "home" },
+  COMPLIANCE:       { groups: [GROUP_PORTFOLIO], items: ["governance", "audit", "notifications", "counterparties", "dataprotection", "accessreport", "useradmin", "portfoliodashboard", "channelintake"], landing: "home" },
   // G3: the data-protection officer runs the purposes / consents / retention / data-subject register, and reads the trail.
   DATA_PROTECTION_OFFICER: { groups: [], items: ["dataprotection", "audit", "counterparties"], landing: "home" },
   // Ops roles own limit setup / disbursement / drawing power → the Limits section; monitoring roles
@@ -390,7 +391,7 @@ const ROLE_QUICK: Record<string, readonly string[]> = {
   POLICY_APPROVER: ["rulepacks", "memotemplates", "policylibrary"],
   CREDIT_ADMIN: ["memotemplates", "policylibrary"],
   MODEL_RISK: ["rulepacks", "calibrationpreview"],
-  ACCESS_ADMIN: ["masters"],
+  ACCESS_ADMIN: ["useradmin", "masters"],
   DATA_PROTECTION_OFFICER: ["dataprotection", "audit"],
   COMPLIANCE: ["counterparties", "audit", "governance"],
   LIE: ["monitoringartifacts", "escrow"],

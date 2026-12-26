@@ -82,14 +82,83 @@ public final class IndividualIdentityPolicySchema {
     public record DocumentKind(String code, String label) {
     }
 
-    /** A parsed, valid policy. */
+    /**
+     * One entry of the optional {@code kycSignOffGate} list (Theme P, week 4): in the jurisdictions it names, a
+     * counterparty's CDD / KYC sign-off waits until every person holding one of {@code roles} on it reads VERIFIED and,
+     * with {@code requireUboCoverage}, every PERSON UBO node is linked to a person. {@code appliesTo}
+     * {@code NEW_COUNTERPARTIES} covers counterparties created on or after {@code effectiveFrom}; {@code ALL} covers
+     * every counterparty from that date. A jurisdiction is named by one entry only.
+     */
+    public record GateEntry(List<String> jurisdictions, String appliesTo, java.time.LocalDate effectiveFrom,
+                            List<String> roles, boolean requireUboCoverage, boolean requireScreening) {
+    }
+
+    /**
+     * The optional {@code screening} block (Theme P week 4): which governed SCREENING domain a person is screened
+     * through, the identifier keys the person's name (and optionally nationality) are sent as, and how long a screening
+     * counts. Absent = per-person screening is not configured (409). The date of birth is never sent: the hub keeps a
+     * masked value's last three characters on its call log, which would hold the day of birth.
+     */
+    public record Screening(String domain, String nameKey, String nationalityKey, int validForDays) {
+    }
+
+    /** One {@code consumerBureau.checks} entry: the ID type a person's bureau report is asked on, through which domain. */
+    public record BureauCheck(String idType, String domain, String identifierKey) {
+    }
+
+    /**
+     * The optional {@code consumerBureau} block (U4 lane e): which governed {@code personFacts} domain a person's bureau
+     * report is asked through, per ID type (at most one check per type), the PROCESSING_PURPOSE their consent must be
+     * given for, and how long a report counts. Absent = no bureau report is configured (409).
+     */
+    public record ConsumerBureau(List<BureauCheck> checks, String consentPurpose, int validForDays) {
+
+        public BureauCheck checkFor(String idType) {
+            if (idType == null) return null;
+            for (BureauCheck c : checks) if (c.idType().equalsIgnoreCase(idType.strip())) return c;
+            return null;
+        }
+    }
+
+    /** A parsed, valid policy. {@code kycSignOffGate} is empty when the record carries none (the gate is OFF). */
     public record Policy(Integer version, Map<String, IdType> idTypes, Map<String, DocumentKind> documentKinds,
-                         int validForDays, Map<String, OnlineCheck> onlineChecks, boolean onlineMatchNeedsReview) {
+                         int validForDays, Map<String, OnlineCheck> onlineChecks, boolean onlineMatchNeedsReview,
+                         List<GateEntry> kycSignOffGate, Screening screening, Integer idExpiryDaysBefore,
+                         ConsumerBureau consumerBureau) {
 
         public OnlineCheck onlineCheckFor(String idType) {
             return idType == null ? null : onlineChecks.get(idType.toUpperCase(Locale.ROOT));
         }
+
+        /** The gate entry naming this jurisdiction, or null. */
+        public GateEntry gateFor(String jurisdiction) {
+            if (jurisdiction == null) return null;
+            for (GateEntry g : kycSignOffGate) if (g.jurisdictions().contains(jurisdiction.strip())) return g;
+            return null;
+        }
     }
+
+    /** The {@code appliesTo} values of a gate entry (closed). */
+    public static final List<String> GATE_APPLIES_TO = List.of("NEW_COUNTERPARTIES", "ALL");
+
+    /** The roles a gate entry may name (closed; the individuals register's roles). */
+    public static final List<String> GATE_ROLES = List.of("UBO", "GUARANTOR", "KEY_PERSON");
+
+    /** The keys a gate entry may carry (closed: a key nothing enforces is refused, never silently accepted). */
+    static final Set<String> GATE_KEYS = Set.of("jurisdictions", "appliesTo", "effectiveFrom", "roles",
+            "requireUboCoverage", "requireScreening");
+
+    /** The keys of the {@code screening} block (closed). */
+    static final Set<String> SCREENING_KEYS = Set.of("domain", "nameKey", "nationalityKey", "validForDays");
+
+    /** The keys of the {@code consumerBureau} block and of one of its checks (closed). */
+    static final Set<String> BUREAU_KEYS = Set.of("checks", "consentPurpose", "validForDays");
+    static final Set<String> BUREAU_CHECK_KEYS = Set.of("idType", "domain", "identifierKey");
+
+    /** The keys of the {@code idExpiryReminders} block (closed). */
+    static final Set<String> REMINDER_KEYS = Set.of("daysBefore");
+
+    private static final Pattern JURISDICTION = Pattern.compile("[A-Z0-9][A-Z0-9_-]{1,30}");
 
     /** Problems of one payload (empty = valid). */
     public static List<String> problems(String recordKey, Map<String, Object> payload) {
@@ -184,11 +253,221 @@ public final class IndividualIdentityPolicySchema {
                 }
             }
         }
+        gateProblems(payload.get("kycSignOffGate"), out);
+        screeningProblems(payload.get("screening"), out);
+        reminderProblems(payload.get("idExpiryReminders"), out);
+        bureauProblems(payload.get("consumerBureau"), types, out);
+        if (payload.get("kycSignOffGate") instanceof List<?> gl && payload.get("screening") == null) {
+            for (int i = 0; i < gl.size(); i++) {
+                if (gl.get(i) instanceof Map<?, ?> g && Boolean.TRUE.equals(g.get("requireScreening"))) {
+                    out.add("kycSignOffGate[" + i + "].requireScreening needs the policy's screening block (which domain a "
+                            + "person is screened through)");
+                }
+            }
+        }
         if (!Boolean.TRUE.equals(payload.get("onlineMatchNeedsReview"))) {
             out.add("onlineMatchNeedsReview must be true: a registry match is recorded for a second person's review "
                     + "(a match verifying on its own is an owner decision not taken in this release)");
         }
         return out;
+    }
+
+    /** The {@code kycSignOffGate} list's problems (absent = no gate, valid). */
+    private static void gateProblems(Object raw, List<String> out) {
+        if (raw == null) return;
+        if (!(raw instanceof List<?> entries)) {
+            out.add("kycSignOffGate must be a list of entries");
+            return;
+        }
+        Set<String> named = new HashSet<>();
+        for (int i = 0; i < entries.size(); i++) {
+            String path = "kycSignOffGate[" + i + "]";
+            if (!(entries.get(i) instanceof Map<?, ?> g)) {
+                out.add(path + " must be an object");
+                continue;
+            }
+            for (Object k : g.keySet()) {
+                if (!GATE_KEYS.contains(String.valueOf(k))) {
+                    out.add(path + "." + k + " is not a key of a gate entry (" + String.join(", ", new java.util.TreeSet<>(GATE_KEYS)) + ")");
+                }
+            }
+            if (!(g.get("jurisdictions") instanceof List<?> js) || js.isEmpty()) {
+                out.add(path + ".jurisdictions is required: a non-empty list of jurisdiction codes");
+            } else {
+                for (Object j : js) {
+                    String code = str(j);
+                    if (!JURISDICTION.matcher(code).matches()) out.add(path + ".jurisdictions holds '" + code + "', not a jurisdiction code");
+                    else if (!named.add(code)) out.add(path + ".jurisdictions names " + code + ", which another entry (or this one) already names");
+                }
+            }
+            if (g.get("appliesTo") == null) out.add(path + ".appliesTo is required (" + String.join(" or ", GATE_APPLIES_TO) + ")");
+            else if (!GATE_APPLIES_TO.contains(str(g.get("appliesTo")))) {
+                out.add(path + ".appliesTo must be " + String.join(" or ", GATE_APPLIES_TO));
+            }
+            if (g.get("effectiveFrom") == null) out.add(path + ".effectiveFrom is required (an ISO date, YYYY-MM-DD)");
+            else {
+                try {
+                    java.time.LocalDate.parse(str(g.get("effectiveFrom")));
+                } catch (java.time.format.DateTimeParseException e) {
+                    out.add(path + ".effectiveFrom must be an ISO date (YYYY-MM-DD)");
+                }
+            }
+            if (!(g.get("roles") instanceof List<?> rs) || rs.isEmpty()) {
+                out.add(path + ".roles is required: a non-empty list from " + String.join(", ", GATE_ROLES));
+            } else {
+                Set<String> seen = new HashSet<>();
+                for (Object r : rs) {
+                    String role = str(r);
+                    if (!GATE_ROLES.contains(role)) out.add(path + ".roles holds '" + role + "', not one of " + String.join(", ", GATE_ROLES));
+                    else if (!seen.add(role)) out.add(path + ".roles lists " + role + " twice");
+                }
+            }
+            if (!(g.get("requireUboCoverage") instanceof Boolean)) {
+                out.add(path + ".requireUboCoverage is required (true or false)");
+            }
+            if (g.containsKey("requireScreening") && !(g.get("requireScreening") instanceof Boolean)) {
+                out.add(path + ".requireScreening must be true or false (absent = false)");
+            }
+        }
+    }
+
+    /** The {@code screening} block's problems (absent = not configured, valid). */
+    private static void screeningProblems(Object raw, List<String> out) {
+        if (raw == null) return;
+        if (!(raw instanceof Map<?, ?> m)) {
+            out.add("screening must be an object {domain, nameKey, nationalityKey?, validForDays}");
+            return;
+        }
+        for (Object k : m.keySet()) {
+            if (!SCREENING_KEYS.contains(String.valueOf(k))) {
+                out.add("screening." + k + " is not a key of the screening block (" + String.join(", ", new java.util.TreeSet<>(SCREENING_KEYS)) + ")");
+            }
+        }
+        if (!CODE.matcher(str(m.get("domain"))).matches()) out.add("screening.domain is required: an EXTERNAL_DATA_DOMAIN code");
+        if (!KEY.matcher(str(m.get("nameKey"))).matches()) out.add("screening.nameKey is required: the identifier key the name is sent as");
+        if (m.get("nationalityKey") != null && !KEY.matcher(str(m.get("nationalityKey"))).matches()) {
+            out.add("screening.nationalityKey must be an identifier key");
+        }
+        if (m.get("nationalityKey") != null && str(m.get("nationalityKey")).equals(str(m.get("nameKey")))) {
+            out.add("screening.nationalityKey must differ from screening.nameKey");
+        }
+        if (!(m.get("validForDays") instanceof Number n) || n.doubleValue() != Math.floor(n.doubleValue())
+                || n.intValue() < 1 || n.intValue() > 3650) {
+            out.add("screening.validForDays is required: a whole number of days from 1 to 3650");
+        }
+    }
+
+    /** The {@code consumerBureau} block's problems (absent = not configured, valid); {@code types} the declared ID types. */
+    private static void bureauProblems(Object raw, Set<String> types, List<String> out) {
+        if (raw == null) return;
+        if (!(raw instanceof Map<?, ?> m)) {
+            out.add("consumerBureau must be an object {checks, consentPurpose, validForDays}");
+            return;
+        }
+        for (Object k : m.keySet()) {
+            if (!BUREAU_KEYS.contains(String.valueOf(k))) {
+                out.add("consumerBureau." + k + " is not a key of the consumerBureau block ("
+                        + String.join(", ", new java.util.TreeSet<>(BUREAU_KEYS)) + ")");
+            }
+        }
+        if (!(m.get("checks") instanceof List<?> cl) || cl.isEmpty()) {
+            out.add("consumerBureau.checks must be a non-empty list of {idType, domain, identifierKey}");
+        } else {
+            Set<String> seen = new HashSet<>();
+            for (int i = 0; i < cl.size(); i++) {
+                String path = "consumerBureau.checks[" + i + "]";
+                if (!(cl.get(i) instanceof Map<?, ?> c)) {
+                    out.add(path + " must be an object {idType, domain, identifierKey}");
+                    continue;
+                }
+                for (Object k : c.keySet()) {
+                    if (!BUREAU_CHECK_KEYS.contains(String.valueOf(k))) {
+                        out.add(path + "." + k + " is not a key of a bureau check ("
+                                + String.join(", ", new java.util.TreeSet<>(BUREAU_CHECK_KEYS)) + ")");
+                    }
+                }
+                String t = str(c.get("idType"));
+                if (!types.contains(t)) out.add(path + ".idType must be one of the policy's idTypes");
+                else if (!seen.add(t)) out.add(path + ".idType " + t + " has a check already (at most one per ID type)");
+                if (!CODE.matcher(str(c.get("domain"))).matches()) out.add(path + ".domain is required: an EXTERNAL_DATA_DOMAIN code");
+                String ik = str(c.get("identifierKey"));
+                if (!KEY.matcher(ik).matches()) out.add(path + ".identifierKey is required: the identifier key the ID is sent as");
+                else if (ik.equalsIgnoreCase("dob") || ik.toLowerCase(Locale.ROOT).contains("birth")) {
+                    out.add(path + ".identifierKey cannot be a date of birth: it is never sent");
+                }
+            }
+        }
+        if (!CODE.matcher(str(m.get("consentPurpose"))).matches()) {
+            out.add("consumerBureau.consentPurpose is required: the PROCESSING_PURPOSE the person's consent is given for");
+        }
+        if (!(m.get("validForDays") instanceof Number n) || n.doubleValue() != Math.floor(n.doubleValue())
+                || n.intValue() < 1 || n.intValue() > 3650) {
+            out.add("consumerBureau.validForDays is required: a whole number of days from 1 to 3650");
+        }
+    }
+
+    /** The consumerBureau block of a payload {@link #problems} found valid, or null. */
+    static ConsumerBureau consumerBureau(Object raw) {
+        if (!(raw instanceof Map<?, ?> m)) return null;
+        List<BureauCheck> checks = new ArrayList<>();
+        for (Object o : (List<?>) m.get("checks")) {
+            Map<?, ?> c = (Map<?, ?>) o;
+            checks.add(new BureauCheck(str(c.get("idType")), str(c.get("domain")), str(c.get("identifierKey"))));
+        }
+        return new ConsumerBureau(List.copyOf(checks), str(m.get("consentPurpose")), ((Number) m.get("validForDays")).intValue());
+    }
+
+    /** The bureau checks of a payload as parsed records (for the domain cross-check); empty when absent or invalid. */
+    public static List<BureauCheck> bureauChecks(Map<String, Object> payload) {
+        List<BureauCheck> out = new ArrayList<>();
+        if (payload == null || !(payload.get("consumerBureau") instanceof Map<?, ?> m) || !(m.get("checks") instanceof List<?> cl)) {
+            return out;
+        }
+        for (Object o : cl) {
+            if (o instanceof Map<?, ?> c) out.add(new BureauCheck(str(c.get("idType")), str(c.get("domain")), str(c.get("identifierKey"))));
+        }
+        return out;
+    }
+
+    /** The {@code idExpiryReminders} block's problems (absent = no reminders, valid). */
+    private static void reminderProblems(Object raw, List<String> out) {
+        if (raw == null) return;
+        if (!(raw instanceof Map<?, ?> m)) {
+            out.add("idExpiryReminders must be an object {daysBefore}");
+            return;
+        }
+        for (Object k : m.keySet()) {
+            if (!REMINDER_KEYS.contains(String.valueOf(k))) out.add("idExpiryReminders." + k + " is not a key (daysBefore)");
+        }
+        if (!(m.get("daysBefore") instanceof Number n) || n.doubleValue() != Math.floor(n.doubleValue())
+                || n.intValue() < 1 || n.intValue() > 365) {
+            out.add("idExpiryReminders.daysBefore is required: a whole number of days from 1 to 365");
+        }
+    }
+
+    /** The screening block of a payload {@link #problems} found valid, or null. */
+    static Screening screening(Object raw) {
+        if (!(raw instanceof Map<?, ?> m)) return null;
+        String nat = str(m.get("nationalityKey"));
+        return new Screening(str(m.get("domain")), str(m.get("nameKey")), nat.isEmpty() ? null : nat,
+                ((Number) m.get("validForDays")).intValue());
+    }
+
+    /** The gate entries of a payload {@link #problems} found valid (empty when absent). */
+    static List<GateEntry> gateEntries(Object raw) {
+        List<GateEntry> out = new ArrayList<>();
+        if (!(raw instanceof List<?> entries)) return out;
+        for (Object o : entries) {
+            Map<?, ?> g = (Map<?, ?>) o;
+            List<String> js = new ArrayList<>();
+            for (Object j : (List<?>) g.get("jurisdictions")) js.add(str(j));
+            List<String> rs = new ArrayList<>();
+            for (Object r : (List<?>) g.get("roles")) rs.add(str(r));
+            out.add(new GateEntry(List.copyOf(js), str(g.get("appliesTo")), java.time.LocalDate.parse(str(g.get("effectiveFrom"))),
+                    List.copyOf(rs), Boolean.TRUE.equals(g.get("requireUboCoverage")),
+                    Boolean.TRUE.equals(g.get("requireScreening"))));
+        }
+        return List.copyOf(out);
     }
 
     /** The online mappings of a payload as parsed records (for the domain cross-check); empty when absent. */
@@ -223,7 +502,11 @@ public final class IndividualIdentityPolicySchema {
         Map<String, OnlineCheck> checks = new LinkedHashMap<>();
         for (OnlineCheck c : onlineChecks(payload)) checks.put(c.idType(), c);
         return new Policy(version, ids, kinds, ((Number) payload.get("validForDays")).intValue(), checks,
-                Boolean.TRUE.equals(payload.get("onlineMatchNeedsReview")));
+                Boolean.TRUE.equals(payload.get("onlineMatchNeedsReview")), gateEntries(payload.get("kycSignOffGate")),
+                screening(payload.get("screening")),
+                payload.get("idExpiryReminders") instanceof Map<?, ?> rm && rm.get("daysBefore") instanceof Number d
+                        ? d.intValue() : null,
+                consumerBureau(payload.get("consumerBureau")));
     }
 
     /** The shipped ILLUSTRATIVE policy (config-service's IndividualsSeeder). */
@@ -231,9 +514,10 @@ public final class IndividualIdentityPolicySchema {
         Map<String, Object> p = new LinkedHashMap<>();
         p.put("label", "Individuals: identity documents and ID&V (illustrative)");
         List<Object> ids = new ArrayList<>();
-        ids.add(idType("CPR", "Bahrain CPR (personal number)", "^[0-9]{9}$", 3, "BH"));
+        // U1a: a neutral order — PASSPORT first, then the national IDs by issuing country (AE, BH, IN).
         ids.add(idType("PASSPORT", "Passport", "^[A-Z0-9]{6,9}$", 3, null));
         ids.add(idType("EMIRATES_ID", "Emirates ID", "^784[0-9]{12}$", 4, "AE"));
+        ids.add(idType("CPR", "Bahrain CPR (personal number)", "^[0-9]{9}$", 3, "BH"));
         ids.add(idType("PAN", "Permanent Account Number (India)", "^[A-Z]{5}[0-9]{4}[A-Z]$", 4, "IN"));
         p.put("idTypes", ids);
         List<Object> kinds = new ArrayList<>();

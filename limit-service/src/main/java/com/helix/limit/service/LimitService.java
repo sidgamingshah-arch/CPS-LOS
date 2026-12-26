@@ -202,7 +202,9 @@ public class LimitService {
         n.setRevolving(false);
         n.setRevolvingSource(RevolvingSource.NOT_A_LINE);
         n.setSanctionedAmount(Money.of(req.sanctionedAmount()));
-        n.setCurrency(req.currency());
+        // U2 lane b, round 3: under a non-shipped base the node records the currency as FxService.rate() keys it
+        // (" INR" is INR); under the shipped base the request's spelling, unchanged.
+        n.setCurrency(FxService.shippedBase() ? req.currency() : FxService.normaliseCurrency(req.currency()));
         n.setBaseAmount(Money.of(fx.toBase(req.sanctionedAmount(), req.currency())));
         n.setTenorMonths(req.tenorMonths());
         n.setSegment(req.segment());
@@ -213,7 +215,7 @@ public class LimitService {
         saved.setRootId(saved.getId());
         saved = nodes.save(saved);
         audit.human(actor, "LIMIT_ROOT_CREATED", "Limit", saved.getReference(),
-                "Created obligor limit %s %.0f %s".formatted(req.code(), req.sanctionedAmount(), req.currency()),
+                "Created obligor limit %s %.0f %s".formatted(req.code(), req.sanctionedAmount(), saved.getCurrency()),
                 Map.of("cif", req.cif(), "sanctioned", req.sanctionedAmount()));
         return saved;
     }
@@ -223,6 +225,13 @@ public class LimitService {
         locks.lockTreeOfNode(parentId);   // ENG-04: the parent's tree, before the parent / sibling reads
         LimitNode parent = get(parentId);
         locks.requireTree(parent);
+        // Theme Q A2: no sub-limit under a cancelled line — it would book exposure through a CLOSED facility.
+        for (LimitNode up = parent; up != null; up = up.getParentId() == null ? null : nodes.findById(up.getParentId()).orElse(null)) {
+            if (STATUS_CLOSED.equals(up.getStatus())) {
+                throw ApiException.conflict("LIMIT_CLOSED: limit line " + up.getReference() + " is CLOSED"
+                        + (up.getClosureRef() == null ? "" : " (" + up.getClosureRef() + ")") + " — no sub-limit is added under a cancelled line");
+            }
+        }
         int level = parent.getLevel() + 1;
         if (level > MAX_LEVEL) {
             throw ApiException.badRequest("Maximum limit-tree depth is %d levels".formatted(MAX_LEVEL + 1));
@@ -271,7 +280,8 @@ public class LimitService {
             n.setRevolvingSource(rev.source());
         }
         n.setSanctionedAmount(Money.of(req.sanctionedAmount()));
-        n.setCurrency(req.currency());
+        // U2 lane b, round 3: as createRoot, the currency childBase was converted at under a non-shipped base.
+        n.setCurrency(FxService.shippedBase() ? req.currency() : FxService.normaliseCurrency(req.currency()));
         n.setBaseAmount(Money.of(childBase));
         n.setTenorMonths(req.tenorMonths() == null ? parent.getTenorMonths() : req.tenorMonths());
         n.setSeniority(req.seniority());
@@ -283,7 +293,7 @@ public class LimitService {
         LimitNode saved = nodes.save(n);
         audit.human(actor, "LIMIT_CHILD_ADDED", "Limit", saved.getReference(),
                 "Added L%d %s %.0f %s under %s".formatted(level, req.code(), req.sanctionedAmount(),
-                        req.currency(), parent.getReference()),
+                        saved.getCurrency(), parent.getReference()),
                 Map.of("parent", parent.getReference(), "code", req.code()));
         return saved;
     }
@@ -353,7 +363,7 @@ public class LimitService {
         root.setCode("OBLIGOR");
         root.setRevolvingSource(RevolvingSource.NOT_A_LINE);   // the root is not a product line
         root.setSanctionedAmount(Money.of(totalBase));
-        root.setCurrency(FxService.BASE);
+        root.setCurrency(FxService.base());
         root.setBaseAmount(Money.of(totalBase));
         root.setSegment(ci.segment());
         root.setSector(ci.segment());
@@ -432,6 +442,8 @@ public class LimitService {
 
     public static final String STATUS_SANCTIONED = "SANCTIONED";
     public static final String STATUS_ACTIVE = "ACTIVE";
+    /** Theme Q A2: a cancelled line; nothing books against it and no maintenance re-opens it. */
+    public static final String STATUS_CLOSED = "CLOSED";
 
     /**
      * Applies the build-time status. ACTIVE leaves the node exactly as it always was (status ACTIVE,
@@ -671,7 +683,7 @@ public class LimitService {
                 round(e.getValue().stream().map(LimitNode::getOutstanding).reduce(Money.ZERO, Money::add).doubleValue()),
                 e.getValue().stream().map(LimitNode::getCode).toList())).toList();
 
-        return new TreeView(cif, FxService.BASE, round(sanctioned), round(outstanding), round(available),
+        return new TreeView(cif, FxService.base(), round(sanctioned), round(outstanding), round(available),
                 views, groupViews);
     }
 
@@ -705,6 +717,10 @@ public class LimitService {
         locks.lockTreeOfFacility(applicationRef, facilityRef);   // ENG-04: the facility's tree (the delta rolls to its root)
         LimitNode node = nodeByFacility(applicationRef, facilityRef);
         locks.requireTree(node);
+        if (STATUS_CLOSED.equals(node.getStatus())) {
+            throw ApiException.conflict("LIMIT_CLOSED: limit line " + node.getReference() + " is CLOSED"
+                    + (node.getClosureRef() == null ? "" : " (" + node.getClosureRef() + ")") + " — a cancelled facility is not re-synced");
+        }
         BigDecimal oldAmount = node.getSanctionedAmount();
         BigDecimal delta = newAmount == null ? Money.ZERO : Money.sub(Money.of(newAmount), oldAmount);
         if (newAmount != null && delta.signum() != 0) {
@@ -908,6 +924,10 @@ public class LimitService {
         locks.lockTreeOfNode(id);   // ENG-04: the node's tree
         LimitNode n = get(id);
         locks.requireTree(n);
+        if (STATUS_CLOSED.equals(n.getStatus())) {
+            throw ApiException.conflict("LIMIT_CLOSED: limit line " + n.getReference() + " is CLOSED"
+                    + (n.getClosureRef() == null ? "" : " (" + n.getClosureRef() + ")") + " — a cancelled line is never re-opened");
+        }
         if (STATUS_ACTIVE.equals(status) && n.awaitingRelease()) {
             // An unfreeze is not a release. A SANCTIONED node becomes ACTIVE only through the
             // named-human release; a FROZEN node that still awaits its release goes back to SANCTIONED.
@@ -930,6 +950,10 @@ public class LimitService {
         locks.lockTreeOfNode(id);   // ENG-04: the node's tree
         LimitNode n = get(id);
         locks.requireTree(n);
+        if (STATUS_CLOSED.equals(n.getStatus())) {
+            throw ApiException.conflict("LIMIT_CLOSED: limit line " + n.getReference() + " is CLOSED"
+                    + (n.getClosureRef() == null ? "" : " (" + n.getClosureRef() + ")") + " — a cancelled line is not extended");
+        }
         n.setExpiryDate(expiry);
         audit.human(actor, "LIMIT_EXTENDED", "Limit", n.getReference(),
                 "Expiry extended to " + expiry, Map.of("expiry", expiry.toString()));

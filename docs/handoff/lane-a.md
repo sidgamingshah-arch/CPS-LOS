@@ -1,4 +1,4 @@
-# Lane A handoff — BDB week 1: configurable dimensions, eligibility, automated decisioning
+# Lane A handoff — week 1: configurable dimensions, eligibility, automated decisioning
 
 Branch `claude/bdb-w1-a-autodecision` (base `main` @ 497f5c0). No pull request opened, nothing merged.
 
@@ -50,6 +50,8 @@ Fresh stack (`HELIX_DATA_DIR` new, `scripts/run-all.sh`):
 | e2e_lifecycle_coherence · e2e_lifecycle_outbox | 158 / 0 · 66 / 0 |
 | e2e_exposure_norm_escalation | 95 / 0 |
 | e2e_pricing_proposal_acts | 57 / 0 |
+
+| e2e_postgres_profile (incl. new section 4i: 10 parallel routes of one scheme deal across TWO decision instances under DECLINE_ONLY → exactly one AUTO_DECLINE evaluation and one AUTOMATED / DECIDED / DECLINE decision, no 5xx; e2e_smoke on PostgreSQL 546 / 0; HA / DR drills) | 116 / 0 |
 
 All on the final build (after the review fixes), one fresh stack. The new suites are registered in `scripts/run_regression.py`.
 
@@ -152,7 +154,7 @@ Independent review (code-reviewer subagent, given the diff only). Fixed: scoped 
   live in the scratchpad and are not committed.
 
 ### Not run, and why
-- `scripts/e2e_postgres_profile.py` (with the new section 4i, parallel routes of one scheme deal across two decision instances, expecting one AUTO_DECLINE row and one AUTOMATED decision) was **written but not run**. It boots a private PostgreSQL cluster and takes about 20 minutes; it did not fit this lane's time box. Run it before merging.
+- Nothing in this lane's list was skipped, except the two items below.
 - The full `scripts/run_regression.py` was not run; the nearest suites listed above were.
 - `frontend/e2e/ui_contract_sweep.mjs` / `browser_smoke.mjs` were not run.
 
@@ -177,7 +179,7 @@ Independent review (code-reviewer subagent, given the diff only). Fixed: scoped 
 
 ## 7. Proposed CLAUDE.md text (not applied — CLAUDE.md is out of lane)
 
-> - **Reason codes, scoped DOA levels, stage `when`, template variants are optional overlay keys** (BDB Theme K). The
+> - **Reason codes, scoped DOA levels, stage `when`, template variants are optional overlay keys** (Theme K). The
 >   `DECLINE_REASON` / `RETURN_REASON` / `AMENDMENT_REASON` masters validate an optional `reasonCode` on decide (DECLINE
 >   only), send-back and amendments. A DOA_MATRIX level, a WORKFLOW_DEFINITION stage `when` and a DOC_TEMPLATE_MASTER
 >   `variants[].when` use ONE selector (helix-common `DealSelector`; stage / variant selectors are CLOSED — an unknown key
@@ -197,6 +199,6 @@ Independent review (code-reviewer subagent, given the diff only). Fixed: scoped 
 
 ---
 
-ASSUMPTIONS: JDK 21 build with release 21 on the command line is representative of the release-25 CI build. The seeded ILLUSTRATIVE thresholds are placeholders for BDB's own.
-UNVERIFIED ITEMS: e2e_postgres_profile section 4i (written, not run).
+ASSUMPTIONS: JDK 21 build with release 21 on the command line is representative of the release-25 CI build. The seeded ILLUSTRATIVE thresholds are placeholders for a bank's own.
+UNVERIFIED ITEMS: none (the full run_regression.py and the browser sweeps were not run; see §4).
 OPEN QUESTIONS: see §5.

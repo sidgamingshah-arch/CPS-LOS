@@ -11,7 +11,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  compileCatalogue, controlDir, defaultCode, htmlAttributes, languagesFrom, pickLanguage, translate,
+  catalogueFor, compileCatalogue, controlDir, defaultCode, htmlAttributes, isRtlLanguage, isShipped, languagesFrom,
+  pickLanguage, SHIPPED_LANGUAGE, translate,
 } from "../src/i18n-rules.ts";
 import { printHtml, printHtmlSections } from "../src/table-export.ts";
 
@@ -42,6 +43,18 @@ eq("pickLanguage: no languages → null", pickLanguage([], ["ar"]), null);
 eq("htmlAttributes: rtl", htmlAttributes(langs[1], "en"), { lang: "ar", dir: "rtl" });
 eq("htmlAttributes: default keeps the page's lang and no dir", htmlAttributes(langs[0], "en"), { lang: "en", dir: null });
 eq("htmlAttributes: none", htmlAttributes(null, "en"), { lang: "en", dir: null });
+// Theme O week 4: shipped and default are two things. Under a switched default (ar), a person with no preference gets
+// Arabic right to left, and English — no longer the default — is still the shipped text: no lookup, no dir.
+const SWITCHED = languagesFrom(LANGS.map((r) => (r.recordKey === "ar" ? { ...r, payload: { ...r.payload, default: true } }
+  : r.recordKey === "en" ? { ...r, payload: { ...r.payload, default: false } } : r)));
+eq("shipped: the code's own language", SHIPPED_LANGUAGE, "en");
+eq("switched default: ar is the default", defaultCode(SWITCHED), "ar");
+eq("switched default: no preference picks ar", pickLanguage(SWITCHED, [null])?.code, "ar");
+eq("switched default: ar is rtl", htmlAttributes(pickLanguage(SWITCHED, [null]), "en"), { lang: "ar", dir: "rtl" });
+eq("switched default: en (shipped, not default) keeps the page's lang and no dir",
+  htmlAttributes(pickLanguage(SWITCHED, ["en"]), "en"), { lang: "en", dir: null });
+eq("isShipped: en", isShipped(SWITCHED.find((l) => l.code === "en")), true);
+eq("isShipped: ar, even as the default", isShipped(SWITCHED.find((l) => l.code === "ar")), false);
 
 const CAT = [
   { payload: { language: "ar", namespace: "shell", entries: { "Logout": "تسجيل الخروج", "Customer": "العميل" }, illustrative: true } },
@@ -60,6 +73,21 @@ eq("translate: renamed missing → shipped", translate(cat, "Sign out", "Logout"
 eq("translate: missing → the renamed English", translate(cat, "Status", "Status"), "Status");
 eq("translate: exact whole text, never a word inside a sentence", translate(cat, "Logout now", "Logout now"), "Logout now");
 eq("translate: no catalogue (default language) → unchanged", translate(null, "Logout", "Logout"), "Logout");
+// Theme O week 4 (review): what i18n.ts show() / isRtl() decide, by SHIPPED, never by isDefault. Under a switched
+// default a person with no preference gets the Arabic catalogue and the bidi wrappers; English, no longer the default,
+// still gets neither. Under the shipped default nothing changes.
+const shownSwitched = pickLanguage(SWITCHED, [null]);
+eq("catalogueFor: the switched default ar is translated through its catalogue",
+  catalogueFor(CAT, shownSwitched)?.entries.get("Logout") ?? null, "تسجيل الخروج");
+eq("isRtlLanguage: the switched default ar lays out right to left", isRtlLanguage(shownSwitched), true);
+eq("catalogueFor: en under the switched default (shipped, not the default) has none",
+  catalogueFor(CAT, pickLanguage(SWITCHED, ["en"])), null);
+eq("isRtlLanguage: en under the switched default is left to right", isRtlLanguage(pickLanguage(SWITCHED, ["en"])), false);
+eq("catalogueFor: the shipped default en has none", catalogueFor(CAT, pickLanguage(langs, [null])), null);
+eq("isRtlLanguage: the shipped default en is left to right", isRtlLanguage(pickLanguage(langs, [null])), false);
+eq("catalogueFor / isRtlLanguage: a chosen non-default ar", [catalogueFor(CAT, pickLanguage(langs, ["ar"]))?.entries.size ?? 0,
+  isRtlLanguage(pickLanguage(langs, ["ar"]))], [2, true]);
+eq("catalogueFor / isRtlLanguage: no language known", [catalogueFor(CAT, null), isRtlLanguage(null)], [null, false]);
 eq("controlDir: text", controlDir("input", "text"), "auto");
 eq("controlDir: default type", controlDir("input", undefined), "auto");
 eq("controlDir: number", controlDir("input", "number"), "ltr");
@@ -113,7 +141,10 @@ for (const [ns, entries] of Object.entries(shipped.namespaces)) for (const [k, v
 }
 const pinned = JSON.parse(fs.readFileSync(path.join(here, "i18n-pinned-labels.json"), "utf8"));
 const pinnedAll = new Set();
-for (const group of ["navigation", "shell", "onboarding", "pipeline"]) for (const l of pinned[group]) {
+// The groups are the file's own keys (week 4): a group pinned later is checked without editing this test.
+const groups = Object.keys(pinned).filter((k) => k !== "_about");
+eq("the pinned groups include the week-3 and week-4 ones", ["navigation", "shell", "onboarding", "pipeline", "workspace", "case", "docgen"].every((g) => groups.includes(g)), true);
+for (const group of groups) for (const l of pinned[group]) {
   pinnedAll.add(l);
   eq(`pinned ${group} label has Arabic: ${l}`, held.has(l), true);
 }

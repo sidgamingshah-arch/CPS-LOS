@@ -42,6 +42,9 @@ public class DecisionController {
     private final LifecycleNotifier lifecycle;
     /** "Is this a person?" for the proposal sign-off (P0-3c principal kind), run before its transaction. */
     private final com.helix.decision.service.PersonGate personGate;
+    /** U1 lane b: the renewal pack's reads, taken here before the proposal's transaction opens. */
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.helix.decision.service.RenewalPackReads renewalReads;
 
     public DecisionController(DecisionService decisions, CovenantService covenants, CreditProposalService proposals,
                              DocGenService docGen, com.helix.decision.service.AiCamMemoService aiCam,
@@ -67,7 +70,7 @@ public class DecisionController {
         queue.onRouted(routed, actor);
         // Then the lifecycle: origination derives PENDING_APPROVAL from the history, workflow evidences the
         // route. The body stays the CreditDecision; the result is the header (and LIFECYCLE_SYNC_FAILED).
-        // BDB H.3: a route the automated policy declined comes back DECIDED — its DECIDED rows are delivered now
+        // H.3: a route the automated policy declined comes back DECIDED — its DECIDED rows are delivered now
         // (no approval-queue item was ever created for it, so there is none to close).
         lifecycleHeader(response, routed != null && "DECIDED".equals(routed.getStatus())
                 ? lifecycle.onDecided(routed) : lifecycle.onRouted(routed));
@@ -156,7 +159,7 @@ public class DecisionController {
      * escalation matrix, and the three lines of defence — all config-as-data from the DOA_MATRIX pack.
      */
     @GetMapping("/doa/ladder")
-    public Map<String, Object> doaLadder(@RequestParam(defaultValue = "IN-RBI") String jurisdiction) {
+    public Map<String, Object> doaLadder(@RequestParam(defaultValue = "${helix.deployment.jurisdiction}") String jurisdiction) {
         return decisions.doaLadder(jurisdiction);
     }
 
@@ -233,7 +236,7 @@ public class DecisionController {
         String format = req == null ? null : req.format();
         // Module step 4: the AI CAM weave (approved, still-fresh narrative) is computed HERE, before the
         // proposal's transaction opens — its freshness check reads upstream over HTTP.
-        return proposals.generate(reference, format, actor, aiCam.weave(reference));
+        return proposals.generate(reference, format, actor, aiCam.weave(reference), renewalReads.pack(reference));
     }
 
     /** Optional generate body — carries the chosen CAM format code (nullable). */
@@ -284,6 +287,6 @@ public class DecisionController {
             // named deal and is now audited for that, but the frontend sends no X-Actor when there
             // is no identity, and fabricating a principal to fill the column would be its own lie.
             @RequestHeader(value = "X-Actor", required = false) String actor) {
-        return proposals.preview(reference, format, actor, aiCam.weave(reference));
+        return proposals.preview(reference, format, actor, aiCam.weave(reference), renewalReads.pack(reference));
     }
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-BDB week 3, lane b — H.3 APPROVE_AND_DECLINE end to end, through the gateway on the integrated stack.
+Week 3, lane b — H.3 APPROVE_AND_DECLINE end to end, through the gateway on the integrated stack.
 
 Asserts:
   * VALIDATOR / ACTIVATION — an approving scheme missing any one of the ten evidence items, approveCaps, a cap above

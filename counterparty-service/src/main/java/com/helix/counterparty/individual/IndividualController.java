@@ -24,15 +24,66 @@ public class IndividualController {
     private final IndividualService register;
     private final IndividualIdvService idv;
 
-    public IndividualController(IndividualService register, IndividualIdvService idv) {
+    private final IndividualKycGate kycGate;
+    private final IndividualAbsorptionService absorption;
+    private final IndividualScreeningService screening;
+    private final IndividualExposureService exposure;
+    private final IndividualBureauService bureau;
+    private final org.springframework.beans.factory.ObjectProvider<com.helix.common.fieldpolicy.FieldPolicyService> fieldPolicy;
+
+    public IndividualController(IndividualService register, IndividualIdvService idv, IndividualKycGate kycGate,
+                                IndividualAbsorptionService absorption, IndividualScreeningService screening,
+                                IndividualExposureService exposure, IndividualBureauService bureau,
+                                org.springframework.beans.factory.ObjectProvider<com.helix.common.fieldpolicy.FieldPolicyService> fieldPolicy) {
         this.register = register;
         this.idv = idv;
+        this.kycGate = kycGate;
+        this.absorption = absorption;
+        this.screening = screening;
+        this.exposure = exposure;
+        this.bureau = bureau;
+        this.fieldPolicy = fieldPolicy;
     }
 
     @PostMapping("/api/individuals")
     public Map<String, Object> register(@RequestBody(required = false) IndividualService.PersonRequest req,
                                         @RequestHeader(value = "X-Actor", required = false) String actor) {
+        // Theme P (week 4): the person form's FIELD_POLICY (INDIVIDUAL), after the caller is known to be a person who
+        // may register and before anything is written (a correction carries only the changed fields: not enforced)
+        register.requireRegistrant(actor);
+        com.helix.common.fieldpolicy.FieldPolicyService fp = fieldPolicy.getIfAvailable();
+        if (fp != null && req != null) fp.enforceRecord("INDIVIDUAL", req);
         return register.register(req, actor);
+    }
+
+    @GetMapping("/api/individuals/kyc-readiness")
+    public Map<String, Object> kycReadiness(@RequestParam(required = false) Long counterpartyId,
+                                            @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return kycGate.readiness(counterpartyId, actor);
+    }
+
+    @GetMapping("/api/individuals/candidates")
+    public Map<String, Object> candidates(@RequestParam(required = false) Long counterpartyId,
+                                          @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return absorption.candidates(counterpartyId, actor);
+    }
+
+    @PostMapping("/api/individuals/candidates/absorb")
+    public Map<String, Object> absorb(@RequestBody(required = false) IndividualAbsorptionService.AbsorbRequest req,
+                                      @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return absorption.absorb(req, actor);
+    }
+
+    @PostMapping("/api/individuals/candidates/dismiss")
+    public Map<String, Object> dismiss(@RequestBody(required = false) IndividualAbsorptionService.DecisionRequest req,
+                                       @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return absorption.dismiss(req, actor);
+    }
+
+    @PostMapping("/api/individuals/candidates/reopen")
+    public Map<String, Object> reopen(@RequestBody(required = false) IndividualAbsorptionService.DecisionRequest req,
+                                      @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return absorption.reopen(req, actor);
     }
 
     @GetMapping("/api/individuals/eligibility-facts")
@@ -75,6 +126,47 @@ public class IndividualController {
                                       @RequestBody(required = false) IndividualIdvService.OnlineRequest req,
                                       @RequestHeader(value = "X-Actor", required = false) String actor) {
         return idv.online(ref, req, actor);
+    }
+
+    // ---- Theme P week 4 (P2a): per-person screening through the policy's governed SCREENING domain
+
+    @PostMapping("/api/individuals/{ref}/screening")
+    public Map<String, Object> screen(@PathVariable String ref,
+                                      @RequestBody(required = false) IndividualScreeningService.ScreenRequest req,
+                                      @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return screening.screen(ref, req, actor);
+    }
+
+    @GetMapping("/api/individuals/{ref}/screening")
+    public Map<String, Object> screeningOf(@PathVariable String ref,
+                                           @RequestParam(required = false) Long counterpartyId,
+                                           @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return screening.read(ref, counterpartyId, actor);
+    }
+
+    // ---- U4 lane e: a person's consumer-bureau report through the policy's governed personFacts domain
+
+    @PostMapping("/api/individuals/{ref}/bureau")
+    public Map<String, Object> askBureau(@PathVariable String ref,
+                                         @RequestBody(required = false) IndividualBureauService.BureauRequest req,
+                                         @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return bureau.ask(ref, req, actor);
+    }
+
+    @GetMapping("/api/individuals/{ref}/bureau")
+    public Map<String, Object> bureauOf(@PathVariable String ref,
+                                        @RequestParam(required = false) Long counterpartyId,
+                                        @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return bureau.read(ref, counterpartyId, actor);
+    }
+
+    // ---- Theme P week 4 (P2c): what the person is connected to in the book of record (read-only)
+
+    @GetMapping("/api/individuals/{ref}/exposure")
+    public Map<String, Object> exposureOf(@PathVariable String ref,
+                                          @RequestParam(required = false) String reportingCurrency,
+                                          @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return exposure.exposure(ref, reportingCurrency, actor);
     }
 
     @PostMapping("/api/individuals/{ref}/idv/{checkId}/verify")

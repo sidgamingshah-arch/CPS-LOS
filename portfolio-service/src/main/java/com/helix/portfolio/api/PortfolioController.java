@@ -97,6 +97,12 @@ public class PortfolioController {
         return portfolio.latestEcl(reference);
     }
 
+    /** Theme Q (Q3): every saved ECL run of the exposure, newest first, each with the staging rules it pinned. */
+    @GetMapping("/exposures/{reference}/ecl/history")
+    public java.util.List<EclResult> eclHistory(@PathVariable String reference) {
+        return portfolio.eclHistory(reference);
+    }
+
     // ---- drawing power (working-capital DP monitoring, advisory) ----
 
     @PostMapping("/exposures/{reference}/drawing-power")
@@ -122,7 +128,7 @@ public class PortfolioController {
     }
 
     @GetMapping("/concentration")
-    public ConcentrationView concentration(@RequestParam(defaultValue = "IN-RBI") String jurisdiction) {
+    public ConcentrationView concentration(@RequestParam(defaultValue = "${helix.deployment.jurisdiction}") String jurisdiction) {
         return portfolio.concentration(jurisdiction);
     }
 
@@ -133,7 +139,7 @@ public class PortfolioController {
      */
     @GetMapping("/concentration/multi")
     public com.helix.portfolio.dto.Dtos.MultiDimConcentrationView concentrationMulti(
-            @RequestParam(defaultValue = "IN-RBI") String jurisdiction,
+            @RequestParam(defaultValue = "${helix.deployment.jurisdiction}") String jurisdiction,
             @RequestParam(defaultValue = "false") boolean global) {
         return multiDim.concentration(jurisdiction, global);
     }
@@ -145,7 +151,7 @@ public class PortfolioController {
      */
     @PostMapping("/concentration/stress")
     public com.helix.portfolio.dto.Dtos.ConcentrationStressView concentrationStress(
-            @RequestParam(defaultValue = "IN-RBI") String jurisdiction,
+            @RequestParam(defaultValue = "${helix.deployment.jurisdiction}") String jurisdiction,
             @RequestParam(defaultValue = "false") boolean global,
             @org.springframework.web.bind.annotation.RequestBody com.helix.portfolio.dto.Dtos.StressRequest req) {
         return multiDim.stress(jurisdiction, req.shockedSector(), req.pdMultiplier(),
@@ -168,6 +174,16 @@ public class PortfolioController {
     @PostMapping("/ews/scan-all")
     public List<EwsSignal> scanAll(@RequestHeader(value = "X-Actor", defaultValue = "portfolio.manager") String actor) {
         return portfolio.scanAll(actor);
+    }
+
+    /**
+     * U1e: the same scan, answered with the state of every ratio rule beside its signals — a ratio absent from the
+     * deal's credit inputs is NOT_EVALUATED with its reason, never a pass. The two scans above answer as before.
+     */
+    @PostMapping("/exposures/{reference}/ews/run")
+    public EwsService.ScanRun scanRun(@PathVariable String reference,
+                                      @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return portfolio.scanRun(reference, actor);
     }
 
     /** Monitoring loop: EWS scan + auto-escalate severe signals into a collections case. */

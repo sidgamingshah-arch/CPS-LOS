@@ -270,6 +270,41 @@ public class RiskService {
         lgdCalibration.put("key", lgdKey);
         lgdCalibration.put("servedByPack", lgdPack.payload() != null && lgdPack.payload().get(lgdKey) instanceof Number);
         breakdown.put("lgdCalibration", lgdCalibration);
+        // U4 lane c: a guarantee cover moves LGD ONLY under an LGD_MAP in force that declares `guarantee_cover`, and only
+        // here, on a fresh rating. No block (every shipped pack): no read, no key, the LGD byte-identical.
+        GuaranteeCoverLgd.Result cover = null;
+        if (!lgdPack.map(com.helix.common.facility.GuaranteeCoverLgdSchema.BLOCK).isEmpty()) {
+            List<String> coverProblems = com.helix.common.facility.GuaranteeCoverLgdSchema.problems(lgdPack.payload());
+            if (!coverProblems.isEmpty()) {
+                throw ApiException.conflict("LGD_COVER_INVALID: the LGD_MAP in force (" + lgdPack.code() + " v"
+                        + lgdPack.version() + ") declares a guarantee_cover block that does not pass its schema ("
+                        + String.join("; ", coverProblems) + "); nothing was rated");
+            }
+            com.helix.risk.client.OriginationClient.GuaranteeCoversDto read = origination.guaranteeCovers(reference);
+            List<GuaranteeCoverLgd.Cover> covers = new java.util.ArrayList<>();
+            if (read.coversOfRecord() != null) {
+                for (var g : read.coversOfRecord()) {
+                    covers.add(new GuaranteeCoverLgd.Cover(g.id(), g.facilityRef(), g.schemeCode(), g.schemeVersion(),
+                            g.amount(), g.currency()));
+                }
+            }
+            // EAD is the requested amount, which is the primary facility's: only a cover on a facility inside EAD
+            // counts (COVER_FACILITY_NOT_IN_EAD otherwise). No facility list: nothing counts.
+            java.util.Set<String> inEad = new java.util.HashSet<>();
+            if (in.facilities() != null) {
+                for (var f : in.facilities()) {
+                    if (f != null && f.primary() && f.reference() != null) inEad.add(f.reference());
+                }
+            }
+            cover = GuaranteeCoverLgd.apply(lgdPack.map(com.helix.common.facility.GuaranteeCoverLgdSchema.BLOCK),
+                    c.lgd(), c.ead(), in.currency(), inEad, covers);
+            Map<String, Object> coverPin = new LinkedHashMap<>();
+            coverPin.put("packCode", lgdPack.code());
+            coverPin.put("packVersion", lgdPack.version());
+            coverPin.putAll(cover.pin());
+            coverPin.put("excluded", read.excluded() == null ? List.of() : read.excluded());
+            breakdown.put("guaranteeCover", coverPin);
+        }
         if (mor != null) {
             // Owner decision 17: the MODEL_DEFINITION version FLOATS. The pin records the instance's
             // resolved version; the definition version that authorised this grade-of-record decision
@@ -353,7 +388,7 @@ public class RiskService {
         rating.setModelGrade(grade);
         rating.setFinalGrade(grade);
         rating.setPd(pd);
-        rating.setLgd(c.lgd());                              // LGD/EAD are grade-independent — unchanged
+        rating.setLgd(cover == null ? c.lgd() : cover.lgd());   // LGD/EAD are grade-independent — unchanged
         rating.setEad(c.ead());
         rating.setJurisdiction(in.jurisdiction());
         pin.applyTo(rating, CalibrationPin.BASIS_STAMPED);
@@ -1036,6 +1071,10 @@ public class RiskService {
 
     // ------------------------------------------------------------------ capital
 
+    /** Theme T5: the optional CAPITAL_SA islamic treatment (absent block = nothing changes). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private IslamicCapitalService islamicCapital;
+
     @Transactional
     public CapitalResult computeCapital(String reference, String actor) {
         CreditInputsDto in = origination.creditInputs(reference);
@@ -1043,7 +1082,10 @@ public class RiskService {
         RulePackDto capPack = config.activePack(in.jurisdiction(), "CAPITAL_SA");
         RulePackDto ecraPack = config.activePack(in.jurisdiction(), "ECRA_MAPPING");
 
-        boolean ddRequired = "IN-RBI".equals(in.jurisdiction());
+        // U2 lane b (b-gov-1): the CAPITAL_SA pack in force decides when it states due_diligence_required, else the
+        // deployment list (shipped IN-RBI); the trace names the source.
+        com.helix.common.deployment.CapitalDueDiligenceRule.Resolution ddRule =
+                CapitalEngine.dueDiligenceRule(capPack, in.jurisdiction());
         boolean ddDone = in.spreadConfirmed();   // DD evidence captured in-platform (proxy)
 
         // Multi-facility deals (2+ proposed facilities) capitalise PER FACILITY and aggregate — each
@@ -1052,8 +1094,9 @@ public class RiskService {
         // to the historical figure so existing seeds and e2e never move.
         List<CreditInputsDto.FacilityInput> facs = in.facilities();
         CapitalResult result = (facs != null && facs.size() >= 2)
-                ? capitalEngine.computeAggregate(in, rating.getFinalGrade(), ddRequired, ddDone, capPack, ecraPack)
-                : capitalEngine.compute(in, rating.getFinalGrade(), rating.getEad(), ddRequired, ddDone, capPack, ecraPack);
+                ? capitalEngine.computeAggregate(in, rating.getFinalGrade(), ddRule, ddDone, capPack, ecraPack)
+                : capitalEngine.compute(in, rating.getFinalGrade(), rating.getEad(), ddRule, ddDone, capPack, ecraPack);
+        if (islamicCapital != null) islamicCapital.apply(reference, in, capPack, result);   // Theme T5
         CapitalResult saved = capitalResults.save(result);
 
         audit.engine("CAPITAL_COMPUTED", "Application", reference,
@@ -1163,7 +1206,7 @@ public class RiskService {
         }
         RulePackDto capPack = config.activePack(in.jurisdiction(), "CAPITAL_SA");
         RulePackDto ecraPack = config.activePack(in.jurisdiction(), "ECRA_MAPPING");
-        boolean ddRequired = "IN-RBI".equals(in.jurisdiction());
+        boolean ddRequired = CapitalEngine.dueDiligenceRule(capPack, in.jurisdiction()).required();
         boolean ddDone = in.spreadConfirmed();
         List<CapitalEngine.FacilityCapital> caps =
                 capitalEngine.perFacilityBreakdown(in, rating.getFinalGrade(), ddRequired, ddDone, capPack, ecraPack);

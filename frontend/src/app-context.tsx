@@ -486,7 +486,7 @@ export const ACTORS = [
   "lie.engineer",
   "portfolio.manager",
   "cro",
-  // CREDIT_HEAD (BDB H.5): pulls / resumes the automated-decision kill switch with the CRO (a second person approves).
+  // CREDIT_HEAD (H.5): pulls / resumes the automated-decision kill switch with the CRO (a second person approves).
   "credit.head",
   // Rule-pack sign-off personas (POLICY_APPROVER / MODEL_RISK). demo.user holds neither on purpose.
   "policy.officer",

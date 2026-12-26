@@ -13,7 +13,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * BDB week 1, lane A: the governed reason lists (DECLINE_REASON / RETURN_REASON /
+ * Week 1, lane A: the governed reason lists (DECLINE_REASON / RETURN_REASON /
  * AMENDMENT_REASON), the illustrative ELIGIBILITY_POLICY per jurisdiction and the automated-decision
  * service principal. Absent-only, like {@link MasterSeeder}; runs after it so a fresh install's
  * first-install audit posture is the one MasterSeeder decided (a delivery into a populated store is

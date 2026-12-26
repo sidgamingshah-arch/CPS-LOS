@@ -305,6 +305,8 @@ public class OriginationService {
             submitted.put("collateralType", req.collateralType());
             submitted.put("collateralValue", req.collateralValue());
             submitted.put("secured", req.secured());
+            // Org hierarchy I (U1): the branch, so a FIELD_POLICY version can govern it (the shipped list names no rule).
+            submitted.put("branchCode", req.branchCode());
             fp.enforce("ORIGINATION_APPLICATION", submitted);
         }
 
@@ -333,6 +335,12 @@ public class OriginationService {
             app.setScheme(scheme);
         }
         if (req.sourceChannel() != null && !req.sourceChannel().isBlank()) {
+            // U3a: the first-party channel is set only by the bank's own page (through the intake); a person's create
+            // never labels a deal PORTAL. The intake's own write runs this helper too, hence !fromIntake.
+            if (!fromIntake && com.helix.common.ingest.ChannelIntakePolicy.isFirstParty(req.sourceChannel())) {
+                throw ApiException.badRequest("PORTAL_CHANNEL_RESERVED: the source channel '" + req.sourceChannel().strip()
+                        + "' is set only by the bank's application page");
+            }
             if (channelSupport == null) {
                 throw ApiException.badRequest("sourceChannel cannot be checked against the CHANNEL code list here");
             }
@@ -341,6 +349,8 @@ public class OriginationService {
         if (fromIntake) {
             app.setSourceExternalRef(externalRef);
         }
+        // Org hierarchy I (U1): checked against ORG_UNIT by the create endpoint, outside this transaction.
+        app.setBranchCode(com.helix.common.org.OrgStructurePolicy.normaliseCode(req.branchCode()));
         app.setStatus(ApplicationStatus.INTAKE.name());
         app.setStatusBasis(BASIS_ORIGINATION);
         app.setStatusChangedAt(java.time.Instant.now());
@@ -514,6 +524,16 @@ public class OriginationService {
     }
 
     /**
+     * U2c review fix U2C-6: the governed OCR language list for documents about to be uploaded, read BEFORE the upload's
+     * write transaction (this method is not transactional; the strict read is 502 when the list cannot be read, before
+     * anything is written). Hand the answer to {@link #uploadDocumentFile} / {@link #uploadDocumentFromIntake}.
+     */
+    public TextExtractionService.OcrLanguagesRead ocrLanguagesBeforeUpload(
+            java.util.Collection<TextExtractionService.FileRef> files) {
+        return textExtraction.ocrLanguagesBeforeStore(files, TextExtractionService.StoreAct.UPLOAD);
+    }
+
+    /**
      * REAL file upload for document capture. Unlike {@link #uploadDocument} (a filename-only
      * record kept for the seed + e2e_smoke), this accepts the actual file bytes:
      * <ol>
@@ -532,10 +552,14 @@ public class OriginationService {
      * The extracted text is later used by doc-intelligence to derive fields FROM the document; the
      * governance invariant is untouched — extraction stays a SUGGESTED, human-confirmed advisory
      * that never writes an authoritative figure.
+     *
+     * <p>U2c review fix U2C-6: {@code ocr} is the OCR language list read before this transaction ({@link
+     * #ocrLanguagesBeforeUpload}); it is never read here. A null is the "not read" value: a document that would need
+     * tesseract is stored with no OCR run and a note saying why.
      */
     @Transactional
     public Document uploadDocumentFile(String reference, org.springframework.web.multipart.MultipartFile file,
-                                       String declaredType, String actor) {
+                                       String declaredType, String actor, TextExtractionService.OcrLanguagesRead ocr) {
         get(reference);
         if (file == null || file.isEmpty()) {
             throw ApiException.badRequest("file part is required");
@@ -548,24 +572,27 @@ public class OriginationService {
         }
         String fileName = file.getOriginalFilename() == null || file.getOriginalFilename().isBlank()
                 ? "upload.bin" : file.getOriginalFilename();
-        return uploadDocumentBytes(reference, fileName, file.getContentType(), bytes, declaredType, actor, false);
+        return uploadDocumentBytes(reference, fileName, file.getContentType(), bytes, declaredType, actor, false, ocr);
     }
 
     /**
      * Theme I: a document a channel delivered with its intake (base64 in the envelope), in the intake's transaction.
      * {@link #uploadDocumentFile}'s body (one helper); the DMS store and {@code DOCUMENT_UPLOADED} are stamped SYSTEM
-     * under the channel's API client.
+     * under the channel's API client. U2c review fix U2C-6: {@code ocr} is the OCR language list read before the
+     * intake's write transaction ({@link #ocrLanguagesBeforeUpload}); it is never read here (a null is "not read").
      */
     @Transactional
     public Document uploadDocumentFromIntake(String reference, String fileName, String contentType, byte[] bytes,
-                                             String declaredType, String channelPrincipal) {
+                                             String declaredType, String channelPrincipal,
+                                             TextExtractionService.OcrLanguagesRead ocr) {
         if (bytes == null || bytes.length == 0) throw ApiException.badRequest("a document's content is empty");
         return uploadDocumentBytes(reference, fileName == null || fileName.isBlank() ? "upload.bin" : fileName,
-                contentType, bytes, declaredType, channelPrincipal, true);
+                contentType, bytes, declaredType, channelPrincipal, true, ocr);
     }
 
     private Document uploadDocumentBytes(String reference, String fileName, String contentType, byte[] bytes,
-                                         String declaredType, String actor, boolean fromIntake) {
+                                         String declaredType, String actor, boolean fromIntake,
+                                         TextExtractionService.OcrLanguagesRead ocr) {
         LoanApplication app = get(reference);
 
         // 1) Store the raw bytes in the governed DMS (sha256 + backend + opaque key). This is
@@ -581,7 +608,7 @@ public class OriginationService {
         String quarantined = documentStore.notServedBecause(stored.getId());
         TextExtractionService.ExtractedText extracted = quarantined != null
                 ? new TextExtractionService.ExtractedText("", 0, "QUARANTINED", false, quarantined)
-                : textExtraction.extract(fileName, contentType, bytes);
+                : textExtraction.extract(fileName, contentType, bytes, ocr);
 
         // 3) Classify from BOTH the filename AND the extracted content.
         DocumentClassifier.Classification c = classifier.classify(fileName, declaredType, extracted.text());
@@ -625,6 +652,7 @@ public class OriginationService {
         detail.put("extractionMethod", extracted.method());
         detail.put("pageCount", extracted.pageCount());
         detail.put("ocrUsed", extracted.ocrUsed());
+        if (extracted.ocrLanguages() != null) detail.put("ocrLanguages", extracted.ocrLanguages());
         detail.put("classifiedType", classifiedType);
         detail.put("confidence", c.confidence());
         detail.put("needsReview", saved.isNeedsReview());
@@ -3151,8 +3179,24 @@ public class OriginationService {
     /** Removes a non-primary facility. Honours the structure lock ({@link #assertStructureLockOpen}). */
     public void removeFacility(Long facilityId, String actor) {
         assertStructureLockOpen(facilityApplicationId(facilityId));
-        tx.executeWithoutResult(s -> removeFacilityUnderLock(facilityId, actor));
+        // Theme Q A5: the take-out key, read OUTSIDE the write transaction (the entity is re-read under the lock).
+        ProposedFacility probe = facilities.findById(facilityId)
+                .orElseThrow(() -> ApiException.notFound("No facility: " + facilityId));
+        String appRef = applications.findById(probe.getApplicationId()).map(LoanApplication::getReference).orElse(null);
+        String facRef = probe.getReference();
+        tx.executeWithoutResult(s -> {
+            if (appRef != null && facRef != null) {
+                restructureLocks.lock(RestructureLinkService.LOCK, RestructureLinkService.takeOutKey(appRef, facRef));
+            }
+            removeFacilityUnderLock(facilityId, appRef, actor);
+        });
     }
+
+    /** Theme Q A5: restructure links (a facility an ACTIVE link names is never removed). */
+    @Autowired
+    private com.helix.origination.repo.FacilityRestructureLinkRepository restructureLinks;
+    @Autowired
+    private com.helix.common.db.KeyedLock restructureLocks;
 
     /** The owning application of a facility — a short read OUTSIDE any write transaction. */
     private Long facilityApplicationId(Long facilityId) {
@@ -3160,12 +3204,18 @@ public class OriginationService {
                 .orElseThrow(() -> ApiException.notFound("No facility: " + facilityId)).getApplicationId();
     }
 
-    private void removeFacilityUnderLock(Long facilityId, String actor) {
+    private void removeFacilityUnderLock(Long facilityId, String appRef, String actor) {
         ProposedFacility f = facilities.findById(facilityId)
                 .orElseThrow(() -> ApiException.notFound("No facility: " + facilityId));
         assertStructureEditable(f.getApplicationId());
         if (f.isPrimary()) {
             throw ApiException.badRequest("Cannot remove the primary facility");
+        }
+        List<Long> linked = appRef == null || f.getReference() == null ? List.of()
+                : restructureLinks.activeNaming(appRef, f.getReference());
+        if (!linked.isEmpty()) {
+            throw ApiException.conflict("RESTRUCTURE_LINKED_FACILITY: facility " + f.getReference() + " on " + appRef
+                    + " is named by ACTIVE restructure link #" + linked.get(0) + "; withdraw the link first");
         }
         facilities.delete(f);
         audit.human(actor, "FACILITY_REMOVED", "ProposedFacility", String.valueOf(facilityId),

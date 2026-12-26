@@ -1,6 +1,7 @@
 package com.helix.counterparty.service;
 
 import com.helix.common.audit.AuditService;
+import com.helix.common.ingest.ChannelIntakePolicy;
 import com.helix.common.ingest.Ingestion.Envelope;
 import com.helix.common.ingest.IngestionGuard;
 import com.helix.common.ingest.SourceSystem;
@@ -9,6 +10,7 @@ import com.helix.counterparty.dto.CrmPullDtos.CrmPullBatchSummary;
 import com.helix.counterparty.dto.CrmPullDtos.CrmPullResult;
 import com.helix.counterparty.dto.IngestDtos.RawCrmPayload;
 import com.helix.counterparty.dto.InitiationDtos.CreateProspectRequest;
+import com.helix.counterparty.dto.InitiationDtos.DedupMatch;
 import com.helix.counterparty.dto.InitiationDtos.DedupResult;
 import com.helix.counterparty.entity.Counterparty;
 import com.helix.counterparty.repo.CounterpartyRepository;
@@ -16,6 +18,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -121,8 +124,24 @@ public class CrmObligorPullService {
 
         // 2) Dedup against identifiers BEFORE creating — link/enrich a match instead of duplicating.
         DedupResult dedup = initiation.dedupCandidate(candidateFrom(raw));
-        if (dedup.matchCount() > 0) {
-            Counterparty matched = counterparties.findById(dedup.matches().get(0).id())
+        // U3a: a prospect the bank's own page created from what an anonymous applicant typed, and that nobody has
+        // adopted, is never a link target (the intake resolve's SELF_ASSERTED_UNADOPTED rule): it is reported as an
+        // advisory candidate and the pull proceeds as if that match were absent.
+        List<DedupMatch> remaining = new ArrayList<>();
+        List<String> setAside = new ArrayList<>();
+        for (DedupMatch m : dedup.matches()) {
+            Counterparty c = m.id() == null ? null : counterparties.findById(m.id()).orElse(null);
+            if (c != null && ChannelIntakePolicy.isFirstParty(c.getSourceChannel())
+                    && (c.getIntakeAdoptedBy() == null || c.getIntakeAdoptedBy().isBlank())) {
+                setAside.add(c.getReference() + " " + ChannelIntakeService.NOT_LINKED_UNADOPTED);
+            } else {
+                remaining.add(m);
+            }
+        }
+        String setAsideNote = setAside.isEmpty() ? ""
+                : "; not linked (advisory candidates): " + String.join(", ", setAside);
+        if (!remaining.isEmpty()) {
+            Counterparty matched = counterparties.findById(remaining.get(0).id())
                     .orElseThrow(() -> ApiException.notFound("dedup match no longer present"));
             crmIngestion.ingest(matched.getId(), envelope, actor);   // attach CRM provenance to the existing one
             String dedupSummary = "CRM pull linked to existing counterparty (dedup) crmId=" + crmId;
@@ -131,13 +150,15 @@ public class CrmObligorPullService {
             } else {
                 guard.record(SourceSystem.CRM, guardKey, matched.getReference(), dedupSummary);
             }
+            Map<String, Object> linkedDetail = withSetAside(Map.of("crmId", crmId, "created", false,
+                    "matchedExisting", false, "dedupMatches", remaining.size(), "matchedRef", matched.getReference()),
+                    setAside);
             audit.human(actor, "CRM_BORROWER_PULLED", "Counterparty", matched.getReference(),
                     "CRM borrower crmId=%s linked to existing counterparty (dedup %d match(es)) — no duplicate created"
-                            .formatted(crmId, dedup.matchCount()),
-                    Map.of("crmId", crmId, "created", false, "matchedExisting", false,
-                            "dedupMatches", dedup.matchCount(), "matchedRef", matched.getReference()));
-            return result(matched, false, false, dedup.matchCount(), negativeHit(matched), crmId,
-                    "Linked to existing counterparty via dedup (no duplicate created)");
+                            .formatted(crmId, remaining.size()) + setAsideNote,
+                    linkedDetail);
+            return result(matched, false, false, remaining.size(), negativeHit(matched), crmId,
+                    "Linked to existing counterparty via dedup (no duplicate created)" + setAsideNote);
         }
 
         // 3) Create through the GOVERNED credit-initiation flow — never a bypass.
@@ -157,14 +178,23 @@ public class CrmObligorPullService {
         audit.human(actor, "CRM_BORROWER_PULLED", "Counterparty", prospect.getReference(),
                 "Pulled CRM borrower crmId=%s -> governed PROSPECT %s (negativeHit=%s) — human still promotes to obligor"
                         .formatted(crmId, prospect.getLegalName(), negativeHit),
-                Map.of("crmId", crmId, "created", true, "matchedExisting", false,
+                withSetAside(Map.of("crmId", crmId, "created", true, "matchedExisting", false,
                         "negativeHit", negativeHit, "lifecycleStatus", String.valueOf(prospect.getLifecycleStatus()),
-                        "recordType", String.valueOf(prospect.getRecordType())));
+                        "recordType", String.valueOf(prospect.getRecordType())), setAside));
 
         return result(prospect, true, false, 0, negativeHit, crmId,
-                negativeHit
+                (negativeHit
                         ? "Governed prospect created; negative-list HIT — NOT auto-approved (human decision required)"
-                        : "Governed prospect created via credit-initiation flow (human promotes to obligor)");
+                        : "Governed prospect created via credit-initiation flow (human promotes to obligor)")
+                        + setAsideNote);
+    }
+
+    /** The audit detail as before, plus the set-aside self-asserted prospects only when there are any. */
+    private static Map<String, Object> withSetAside(Map<String, Object> detail, List<String> setAside) {
+        if (setAside.isEmpty()) return detail;
+        Map<String, Object> out = new LinkedHashMap<>(detail);
+        out.put("notLinkedSelfAsserted", List.copyOf(setAside));
+        return out;
     }
 
     // --------------------------------------------------------------------- mapping helpers
@@ -187,7 +217,7 @@ public class CrmObligorPullService {
             throw ApiException.badRequest(
                     "CRM borrower crmId=" + raw.crmId() + " has no legalName/accountName — cannot create prospect");
         }
-        String jurisdiction = notBlank(raw.jurisdiction()) ? raw.jurisdiction() : "IN-RBI";
+        String jurisdiction = notBlank(raw.jurisdiction()) ? raw.jurisdiction() : com.helix.common.deployment.DeploymentDefaults.jurisdiction();
         String segment = notBlank(raw.segment()) ? raw.segment() : "CORPORATE";
         return new CreateProspectRequest(
                 legalName,

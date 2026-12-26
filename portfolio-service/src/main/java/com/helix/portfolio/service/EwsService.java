@@ -47,8 +47,20 @@ public class EwsService {
 
     @Transactional
     public List<EwsSignal> scan(ExposureRecord exp) {
-        // Replace prior signals for this exposure to avoid duplicates on re-scan.
-        signals.deleteAll(signals.findByApplicationReferenceOrderByScoreDesc(exp.getApplicationReference()));
+        return scanRun(exp).signals();
+    }
+
+    /**
+     * One scan, with what it could not evaluate: the signals (as {@link #scan} returns them) and, per ratio rule, whether
+     * it was EVALUATED, NOT_EVALUATED (the ratio absent from the deal's latest credit inputs, with the reason) or
+     * RULE_DISABLED.
+     */
+    @Transactional
+    public ScanRun scanRun(ExposureRecord exp) {
+        // Replace prior signals for this exposure to avoid duplicates on re-scan. The delete waits until rule 6 has run
+        // (U3 lane c, round 2): an external signal whose source could not be read on THIS scan (an outage) is carried
+        // forward untouched, never deleted by a scan that could not re-evaluate it.
+        List<EwsSignal> prior = signals.findByApplicationReferenceOrderByScoreDesc(exp.getApplicationReference());
 
         CreditInputsDto inputs = upstream.creditInputs(exp.getApplicationReference());
         List<CovenantDto> covenants = upstream.covenants(exp.getApplicationReference());
@@ -80,10 +92,25 @@ public class EwsService {
 
         // 2) Leverage / coverage stress (internal) — thresholds from the EWS_TRIGGER master,
         //    built-in constants as fallback (early-warning must not go silent if config is down).
+        //    U1e: a ratio that is not a figure — ABSENT from the deal's latest credit inputs, computed over no financial
+        //    period, or (NET_LEVERAGE) over a zero or negative EBITDA, where StandardRatios publishes a fallback — is
+        //    NOT_EVALUATED with its reason, never read as a pass. The firing rules below are the old ones exactly (an
+        //    absent leverage never fires, an absent DSCR never fires), so no signal moves; where a fallback value DOES
+        //    fire (no financials: DSCR's coverage convention reads 0.0, the worst band) the signal stands and the check
+        //    says it was evaluated on that value. The optional EWS_TRIGGER/RATIO_DATA_GAP (shipped disabled) raises one
+        //    RATIO_DATA_GAP flag for the NOT_EVALUATED ratios.
+        Map<String, Double> financials = inputs.latestFinancials() == null ? Map.of() : inputs.latestFinancials();
+        java.util.Set<String> undefined = com.helix.common.taxonomy.StandardRatios.undefinedKeys(financials);
+        List<RatioCheck> checks = new ArrayList<>();
         var levT = triggers.get("NET_LEVERAGE");
         double levThreshold = levT != null ? levT.amberThreshold(4.0) : 4.0;
-        double netLeverage = ratios.getOrDefault("NET_LEVERAGE", 0.0);
-        if ((levT == null || levT.enabled()) && netLeverage > levThreshold) {
+        Double netLeverage = ratios.get("NET_LEVERAGE");
+        boolean levOn = levT == null || levT.enabled();
+        boolean levFires = levOn && netLeverage != null && netLeverage > levThreshold;
+        checks.add(RatioCheck.of("NET_LEVERAGE", levOn, netLeverage, ">", levThreshold, levFires,
+                notAFigure(netLeverage, inputs.ratios() == null, financials, undefined.contains("NET_LEVERAGE"),
+                        "its denominator EBITDA is zero or negative, so the published value is a fallback, not a figure")));
+        if (levFires) {
             raised.add(build(exp, "LEVERAGE_SPIKE", SignalSeverity.MEDIUM, "INTERNAL",
                     Math.min(0.5 + (netLeverage - levThreshold) / 10.0, 0.9),
                     "Net leverage %.1fx above %.1fx watch level".formatted(netLeverage, levThreshold),
@@ -91,11 +118,26 @@ public class EwsService {
         }
         var dscrT = triggers.get("DSCR");
         double dscrThreshold = dscrT != null ? dscrT.amberThreshold(1.1) : 1.1;
-        double dscr = ratios.getOrDefault("DSCR", 99.0);
-        if ((dscrT == null || dscrT.enabled()) && dscr < dscrThreshold) {
+        Double dscr = ratios.get("DSCR");
+        boolean dscrOn = dscrT == null || dscrT.enabled();
+        boolean dscrFires = dscrOn && dscr != null && dscr < dscrThreshold;
+        // DSCR's ~0-denominator value is a documented coverage CONVENTION (StandardRatios.coverage), not a fallback,
+        // so only an absent ratio or no financial period makes it not a figure.
+        checks.add(RatioCheck.of("DSCR", dscrOn, dscr, "<", dscrThreshold, dscrFires,
+                notAFigure(dscr, inputs.ratios() == null, financials, false, null)));
+        if (dscrFires) {
             raised.add(build(exp, "DSCR_PRESSURE", SignalSeverity.HIGH, "INTERNAL", 0.8,
                     "DSCR %.2f below %.2fx — debt-service pressure".formatted(dscr, dscrThreshold),
                     "Engage RM; consider review trigger"));
+        }
+        List<RatioCheck> gaps = checks.stream().filter(c -> NOT_EVALUATED.equals(c.state())).toList();
+        var gapT = triggers.get(RATIO_DATA_GAP);
+        if (gapT != null && gapT.enabled() && !gaps.isEmpty()) {
+            raised.add(build(exp, RATIO_DATA_GAP, SignalSeverity.MEDIUM, "INTERNAL", 0.5,
+                    "Early-warning ratio(s) not evaluated: %s (EWS_TRIGGER %s)".formatted(
+                            com.helix.common.web.HumanText.list(gaps.stream().map(c -> c.ratio() + " — " + c.reason()).toList()),
+                            RATIO_DATA_GAP),
+                    "Obtain the missing financials so the early-warning ratios can be evaluated"));
         }
 
         // 3) Delinquency (internal/conduct) — watch/severe DPD cutpoints from the EWS_TRIGGER master.
@@ -126,6 +168,21 @@ public class EwsService {
             raised.addAll(conductSignals(exp));
         }
 
+        // 6) External intelligence (U3 lane c): every ENABLED EWS_TRIGGER naming an externalDomain (NEWS / LITIGATION) is
+        //    evaluated on the record the external data hub has landed for the obligor, read through the hub's facts read.
+        //    Red HIGH (0.8), amber MEDIUM (0.6), never SEVERE. Nothing landed, an outage, a record landed on a
+        //    request-entered identifier, a measure the record does not state, or a clean record past its refresh policy
+        //    is NOT_EVALUATED with its reason, never a pass. The rationale holds counts, bands and provenance only: no
+        //    provider text reaches it. With no external trigger enabled (as shipped) no hub fact is read and nothing is added;
+        //    the EWS_TRIGGER list is still read strictly, so while config cannot be read the scan states one
+        //    EWS_TRIGGERS_UNREADABLE check (never "no trigger enabled" inferred from a failed read).
+        List<ExternalCheck> external = externalChecks(exp, raised);
+        List<Map<String, Object>> carried = new ArrayList<>();
+        List<EwsSignal> carriedRows = carriedForward(prior, external, carried);
+        List<EwsSignal> replaced = new ArrayList<>(prior);
+        replaced.removeAll(carriedRows);
+        signals.deleteAll(replaced);
+
         // Optional advisory LLM narrative: when a bank has configured an external model, it redrafts each
         // signal's rationale as a richer context summary grounded in the SAME deterministic facts (type,
         // severity, source, score, deterministic rationale, proposed action). It only rewrites the advisory
@@ -153,6 +210,47 @@ public class EwsService {
         } else {
             detail = Map.of("signalCount", saved.size());
         }
+        if (!gaps.isEmpty()) {
+            // U1e: the ratios this scan could not evaluate, on the scan's own trail event. Added only when there is one,
+            // so a scan with every ratio present is stamped exactly as before.
+            detail = new LinkedHashMap<>(detail);
+            List<Map<String, Object>> ne = new ArrayList<>();
+            for (RatioCheck c : gaps) {
+                Map<String, Object> m = new LinkedHashMap<>();   // insertion order: never a Map.of (F7)
+                m.put("ratio", c.ratio());
+                m.put("state", c.state());
+                m.put("reason", c.reason());
+                ne.add(m);
+            }
+            detail.put("ratiosNotEvaluated", ne);
+        }
+        List<Map<String, Object>> extSignals = new ArrayList<>();
+        List<Map<String, Object>> extNotEvaluated = new ArrayList<>();
+        for (ExternalCheck c : external) {
+            if (c.signalRaised()) {
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("trigger", c.trigger());
+                m.put("recordId", c.recordId());
+                m.put("providerCode", c.providerCode());
+                m.put("measure", c.measure());
+                m.put("value", c.value());
+                m.put("band", c.band());
+                extSignals.add(m);
+            } else if (NOT_EVALUATED.equals(c.state())) {
+                Map<String, Object> m = new LinkedHashMap<>();   // insertion order: never a Map.of (F7)
+                m.put("trigger", c.trigger());
+                m.put("state", c.state());
+                m.put("reason", c.reasonCode() + ": " + c.reason());
+                extNotEvaluated.add(m);
+            }
+        }
+        if (!extSignals.isEmpty() || !extNotEvaluated.isEmpty() || !carried.isEmpty()) {
+            // U3 lane c: added only when an external trigger was read, so a scan with none enabled is stamped as before.
+            detail = new LinkedHashMap<>(detail);
+            if (!extSignals.isEmpty()) detail.put("externalSignals", extSignals);
+            if (!extNotEvaluated.isEmpty()) detail.put("externalNotEvaluated", extNotEvaluated);
+            if (!carried.isEmpty()) detail.put("externalCarriedForward", carried);
+        }
         // ATTRIBUTION: two-branch. Which signals fire, their type, severity, score and proposed
         // action are all decided by the deterministic rules above against the EWS_TRIGGER master;
         // a configured model only REWRITES each signal's rationale prose. `llmDrafted` is this
@@ -178,7 +276,93 @@ public class EwsService {
                 // notification failures never break the scan
             }
         }
-        return saved;
+        return new ScanRun(exp.getApplicationReference(), exp.getCounterpartyRef(), saved, checks, external, carried);
+    }
+
+    /** The check reasons across which a prior external signal is carried forward untouched (U3 lane c, N6). */
+    private static final java.util.Set<String> CARRIED_REASONS = java.util.Set.of("HUB_UNAVAILABLE", "HUB_REFUSED",
+            "TRIGGER_HELD");
+
+    /**
+     * The prior external signals this scan carries forward because their source could not be read: every prior
+     * EXTERNAL_DATA row when the EWS_TRIGGER list was unreadable, else the rows of the triggers whose check is
+     * HUB_UNAVAILABLE, HUB_REFUSED (a 400 / 404 from the hub) or TRIGGER_HELD. Only a read the hub answered (a 200)
+     * replaces a prior row: a superseding record (SUBJECT_NOT_COUNTERPARTY, RECORD_STALE, MEASURE_NOT_STATED,
+     * RESULT_NOT_STATED, a fresh evaluation) or the hub's 200 "nothing has landed" (NOT_STATED) is replaced as before. Fills {@code out} with
+     * {trigger, signalId, reason}.
+     */
+    private static List<EwsSignal> carriedForward(List<EwsSignal> prior, List<ExternalCheck> external,
+                                                  List<Map<String, Object>> out) {
+        Map<String, String> outage = new LinkedHashMap<>();
+        String all = null;
+        for (ExternalCheck c : external) {
+            if ("EWS_TRIGGERS_UNREADABLE".equals(c.reasonCode())) {
+                all = c.reasonCode() + ": " + c.reason();
+            } else if (c.reasonCode() != null && CARRIED_REASONS.contains(c.reasonCode())) {   // Set.of refuses a null probe
+                outage.put(c.trigger(), c.reasonCode() + ": " + c.reason());
+            }
+        }
+        List<EwsSignal> rows = new ArrayList<>();
+        for (EwsSignal s : prior) {
+            if (!EXTERNAL_DATA.equals(s.getSource())) continue;
+            String why = all != null ? all : outage.get(s.getSignalType());
+            if (why == null) continue;
+            rows.add(s);
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("trigger", s.getSignalType());
+            m.put("signalId", s.getId());
+            m.put("reason", why);
+            out.add(m);
+        }
+        return rows;
+    }
+
+    static final String RATIO_DATA_GAP = "RATIO_DATA_GAP";
+    static final String EVALUATED = "EVALUATED";
+    static final String NOT_EVALUATED = "NOT_EVALUATED";
+    static final String RULE_DISABLED = "RULE_DISABLED";
+
+    /** One scan's result: its signals and the state of every ratio rule. */
+    public record ScanRun(String applicationReference, String counterpartyRef, List<EwsSignal> signals,
+                          List<RatioCheck> ratioChecks,
+                          @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
+                          List<ExternalCheck> externalDataChecks,
+                          @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
+                          List<Map<String, Object>> externalCarriedForward) {
+    }
+
+    /**
+     * A ratio rule's state on one scan: EVALUATED (compared against its threshold), NOT_EVALUATED (the ratio is not a
+     * figure — absent, over no financial period, or a fallback — and the rule did not fire on it: never a pass), or
+     * RULE_DISABLED (its EWS_TRIGGER is disabled). {@code observed} is the value the credit inputs carry (null when
+     * absent); {@code reason} says why it is not a figure.
+     */
+    public record RatioCheck(String ratio, String state, Double observed, String operator, double threshold,
+                             String reason) {
+        static RatioCheck of(String ratio, boolean ruleOn, Double observed, String op, double threshold, boolean fired,
+                             String notAFigure) {
+            if (!ruleOn) {
+                return new RatioCheck(ratio, RULE_DISABLED, observed, op, threshold,
+                        "the EWS_TRIGGER " + ratio + " rule is disabled");
+            }
+            if (notAFigure == null) return new RatioCheck(ratio, EVALUATED, observed, op, threshold, null);
+            if (fired) {
+                // the old rule fired on the value the inputs carry: the signal stands, and the check says what it read
+                return new RatioCheck(ratio, EVALUATED, observed, op, threshold,
+                        "evaluated on the value the credit inputs carry, although " + notAFigure);
+            }
+            return new RatioCheck(ratio, NOT_EVALUATED, observed, op, threshold, notAFigure);
+        }
+    }
+
+    /** Why a ratio is not a figure on this scan, or null when it is one. */
+    private static String notAFigure(Double observed, boolean noRatios, Map<String, Double> financials,
+                                     boolean fallback, String fallbackReason) {
+        if (noRatios) return "the deal's latest credit inputs state no ratios";
+        if (observed == null) return "it is not in the deal's latest credit inputs";
+        if (financials.isEmpty()) return "the deal holds no financial period, so the ratio is computed over nothing";
+        if (fallback) return fallbackReason;
+        return null;
     }
 
     @Transactional(readOnly = true)
@@ -205,6 +389,208 @@ public class EwsService {
                 "Signal %s (%s) marked %s".formatted(s.getSignalType(), s.getSeverity(), target),
                 Map.of("signalType", s.getSignalType(), "status", target));
         return signals.save(s);
+    }
+
+    // ------------------------------------------------------------------ external intelligence (U3 lane c)
+
+    static final String EXTERNAL_DATA = "EXTERNAL_DATA";
+
+    /**
+     * One external trigger's state on one scan: EVALUATED (the measure read from a landed record and compared with the
+     * bands; {@code band} names the band it breached, null when none) or NOT_EVALUATED with {@code reasonCode} and
+     * {@code reason} — never a pass. {@code value} is the measure as the record states it; the provenance fields name
+     * the hub record it was read from. Provider text (a headline, a publisher, a case summary) is never carried.
+     */
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    public record ExternalCheck(String trigger, String domain, String measure, String state, String reasonCode,
+                                String reason, Long value, String band, String threshold, Object recordId,
+                                String providerCode, String fetchedAt, String freshness, Integer lookbackDays,
+                                Integer undatedCounted) {
+        @com.fasterxml.jackson.annotation.JsonIgnore
+        boolean signalRaised() {
+            return EVALUATED.equals(state) && band != null;
+        }
+
+        static ExternalCheck notEvaluated(String trigger, String domain, String measure, String code, String reason) {
+            return new ExternalCheck(trigger, domain, measure, NOT_EVALUATED, code, reason, null, null, null, null, null,
+                    null, null, null, null);
+        }
+    }
+
+    private List<ExternalCheck> externalChecks(ExposureRecord exp, List<EwsSignal> raised) {
+        PortfolioUpstreamClient.ExternalTriggers ext = upstream.externalTriggers(exp.getJurisdiction());
+        List<ExternalCheck> out = new ArrayList<>();
+        if (!ext.readable()) {
+            // The strict EWS_TRIGGER read failed: whether an external trigger is enabled cannot be known, and "not
+            // evaluated" is never a pass. One check says so (D11).
+            out.add(ExternalCheck.notEvaluated("EWS_TRIGGER", null, null, "EWS_TRIGGERS_UNREADABLE",
+                    "the EWS_TRIGGER master could not be read, so no external trigger was evaluated: " + ext.unreadableReason()));
+            return out;
+        }
+        for (PortfolioUpstreamClient.HeldTrigger h : ext.held()) {
+            out.add(ExternalCheck.notEvaluated(h.key(), h.domain(), null, "TRIGGER_HELD",
+                    "the record fails the external trigger grammar on read: " + String.join("; ", h.problems())));
+        }
+        String hubDown = null;
+        Map<String, Map<String, Object>> factsByDomain = new java.util.HashMap<>();
+        java.time.LocalDate today = java.time.LocalDate.now(java.time.ZoneOffset.UTC);
+        for (com.helix.common.policy.ExternalEwsTrigger.Trigger t : ext.enabled()) {
+            if (exp.getCounterpartyRef() == null || exp.getCounterpartyRef().isBlank()) {
+                out.add(ExternalCheck.notEvaluated(t.key(), t.domain(), t.measure(), "NO_COUNTERPARTY",
+                        "the exposure names no counterparty, so no external record can be read for it"));
+                continue;
+            }
+            if (hubDown != null) {
+                // one hub outage costs one bounded read per scan: every later trigger takes the same state
+                out.add(ExternalCheck.notEvaluated(t.key(), t.domain(), t.measure(), "HUB_UNAVAILABLE", hubDown));
+                continue;
+            }
+            Map<String, Object> facts = factsByDomain.get(t.domain());
+            if (facts == null) {
+                try {
+                    facts = upstream.externalFacts(exp.getCounterpartyRef(), t.domain());
+                    factsByDomain.put(t.domain(), facts);
+                } catch (PortfolioUpstreamClient.UpstreamUnavailable e) {
+                    hubDown = "the external data hub could not be read: " + e.reason();
+                    out.add(ExternalCheck.notEvaluated(t.key(), t.domain(), t.measure(), "HUB_UNAVAILABLE", hubDown));
+                    continue;
+                }
+            }
+            out.add(evaluate(exp, t, facts, today, raised));
+        }
+        return out;
+    }
+
+    @SuppressWarnings("unchecked")
+    private ExternalCheck evaluate(ExposureRecord exp, com.helix.common.policy.ExternalEwsTrigger.Trigger t,
+                                   Map<String, Object> facts, java.time.LocalDate today, List<EwsSignal> raised) {
+        if ("REFUSED".equals(facts.get("state"))) {
+            // a refusal is per domain (unlike an outage): the later triggers are still read
+            return ExternalCheck.notEvaluated(t.key(), t.domain(), t.measure(), "HUB_REFUSED",
+                    "the external data hub refused the facts read: " + facts.get("reason"));
+        }
+        if (!"STATED".equals(facts.get("state")) || !(facts.get("record") instanceof Map<?, ?> rawRec)) {
+            Object why = facts.get("reason");
+            return ExternalCheck.notEvaluated(t.key(), t.domain(), t.measure(), "NOT_STATED",
+                    why == null ? "the external data hub states no record" : String.valueOf(why));
+        }
+        Map<String, Object> rec = (Map<String, Object>) rawRec;
+        if (rec.get("subjectIdentifierLabel") != null) {
+            return ExternalCheck.notEvaluated(t.key(), t.domain(), t.measure(), "SUBJECT_NOT_COUNTERPARTY",
+                    "the current record was asked on an identifier entered with the request ("
+                            + rec.get("subjectIdentifierLabel") + "), so it is not a fact of the counterparty");
+        }
+        Object recordId = rec.get("id");
+        String provider = rec.get("providerCode") == null ? null : String.valueOf(rec.get("providerCode"));
+        String fetchedAt = rec.get("fetchedAt") == null ? null : String.valueOf(rec.get("fetchedAt"));
+        Map<String, Object> fr = rec.get("freshness") instanceof Map<?, ?> f ? (Map<String, Object>) f : Map.of();
+        String freshness = fr.get("status") == null ? "NOT_STATED" : String.valueOf(fr.get("status"));
+        String result = rec.get("resultStatus") == null ? null : String.valueOf(rec.get("resultStatus"));
+        Long value;
+        Integer undated = null;
+        if ("NO_RECORD".equals(result)) {
+            value = 0L;   // a provider's stated absence: a stated zero, judged on its freshness like any record
+        } else if ("FOUND".equals(result)) {
+            Map<String, Object> summary = rec.get("summary") instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
+            if (com.helix.common.policy.ExternalEwsTrigger.ADVERSE_ITEMS.equals(t.measure()) && t.lookbackDays() != null) {
+                Map<String, Object> data = rec.get("data") instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
+                if (!(data.get("items") instanceof List<?> items)) {
+                    return withProvenance(t, "MEASURE_NOT_STATED", "the NEWS record states no items to count within the"
+                            + " lookback", recordId, provider, fetchedAt, freshness);
+                }
+                long n = 0;
+                int u = 0;
+                // the last lookbackDays days, today included: lookbackDays 1 is today only
+                java.time.LocalDate from = today.minusDays(t.lookbackDays() - 1L);
+                for (Object o : items) {
+                    if (!(o instanceof Map<?, ?> it) || !Boolean.TRUE.equals(it.get("adverse"))) continue;
+                    java.time.LocalDate on = dateOf(it.get("publishedOn"));
+                    if (on == null) {
+                        n++;   // an undated adverse item cannot be shown to be old: it is counted, and the check says so
+                        u++;
+                    } else if (!on.isBefore(from)) {   // a future-dated item cannot be shown to be old either
+                        n++;
+                    }
+                }
+                value = n;
+                undated = u;
+            } else {
+                String field = switch (t.measure()) {
+                    case "ADVERSE_ITEMS" -> "adverse";
+                    case "PENDING_AS_RESPONDENT" -> "pendingAsRespondent";
+                    default -> "pending";
+                };
+                Object v = summary.get(field);
+                if (!(v instanceof Number num) || num.doubleValue() != Math.rint(num.doubleValue()) || num.doubleValue() < 0) {
+                    return withProvenance(t, "MEASURE_NOT_STATED", "the " + t.domain() + " record's summary states no whole"
+                            + " count for " + field, recordId, provider, fetchedAt, freshness);
+                }
+                value = num.longValue();
+            }
+        } else {
+            return withProvenance(t, "RESULT_NOT_STATED", "the record states no result (FOUND or NO_RECORD)", recordId,
+                    provider, fetchedAt, freshness);
+        }
+        com.helix.common.policy.ExternalEwsTrigger.Band hit = null;
+        String band = null;
+        if (t.red() != null && t.red().breachedBy(value)) {
+            hit = t.red();
+            band = "red";
+        } else if (t.amber() != null && t.amber().breachedBy(value)) {
+            hit = t.amber();
+            band = "amber";
+        }
+        boolean fresh = "FRESH".equals(freshness);
+        if (hit == null && !fresh) {
+            return new ExternalCheck(t.key(), t.domain(), t.measure(), NOT_EVALUATED, "RECORD_STALE",
+                    "the record is " + freshness + " against its refresh policy and breaches no band: an old clean answer"
+                            + " is not a pass", value, null, null, recordId, provider, fetchedAt, freshness,
+                    t.lookbackDays(), undated);
+        }
+        if (hit != null) {
+            boolean red = "red".equals(band);
+            String measureLabel = switch (t.measure()) {
+                case "ADVERSE_ITEMS" -> "Adverse news items" + (t.lookbackDays() == null ? "" : " in the last "
+                        + t.lookbackDays() + " day(s)");
+                case "PENDING_AS_RESPONDENT" -> "Pending cases as respondent";
+                default -> "Pending cases";
+            };
+            String day = fetchedAt == null ? "an unstated day" : fetchedAt.length() >= 10 ? fetchedAt.substring(0, 10) : fetchedAt;
+            raised.add(build(exp, t.key(), red ? SignalSeverity.HIGH : SignalSeverity.MEDIUM, EXTERNAL_DATA,
+                    red ? 0.8 : 0.6,
+                    "%s %d %s (%s); hub record %s from %s, fetched %s, %s%s".formatted(measureLabel, value, hit, band,
+                            recordId, provider, day, freshness,
+                            undated != null && undated > 0 ? "; " + undated + " undated item(s) counted" : ""),
+                    "Review the landed " + domainLabel(t.domain()) + " record and the obligor's position; nothing is"
+                            + " reclassified"));
+        }
+        return new ExternalCheck(t.key(), t.domain(), t.measure(), EVALUATED, null, null, value, band,
+                hit == null ? null : hit.toString(), recordId, provider, fetchedAt, freshness, t.lookbackDays(), undated);
+    }
+
+    private static ExternalCheck withProvenance(com.helix.common.policy.ExternalEwsTrigger.Trigger t, String code,
+                                                String reason, Object recordId, String provider, String fetchedAt,
+                                                String freshness) {
+        return new ExternalCheck(t.key(), t.domain(), t.measure(), NOT_EVALUATED, code, reason, null, null, null,
+                recordId, provider, fetchedAt, freshness, t.lookbackDays(), null);
+    }
+
+    private static String domainLabel(String domain) {
+        return com.helix.common.policy.ExternalEwsTrigger.NEWS.equals(domain) ? "adverse-news" : "litigation";
+    }
+
+    /** A landed item's date: an ISO string or a [y, m, d] array; anything else is undated. */
+    private static java.time.LocalDate dateOf(Object o) {
+        try {
+            if (o instanceof String s && !s.isBlank()) return java.time.LocalDate.parse(s.trim().substring(0, Math.min(10, s.trim().length())));
+            if (o instanceof List<?> l && l.size() >= 3 && l.get(0) instanceof Number y && l.get(1) instanceof Number m
+                    && l.get(2) instanceof Number d) {
+                return java.time.LocalDate.of(y.intValue(), m.intValue(), d.intValue());
+            }
+        } catch (RuntimeException e) {
+            return null;
+        }
+        return null;
     }
 
     /** The core-banking account-conduct feed (roadmap D2); absent in a slice without it (no conduct rule runs). */

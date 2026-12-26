@@ -48,7 +48,7 @@ public class ConfigService {
     private final IngestionGuard ingestionGuard;
     private final DoaMatrixValidator doaValidator;
 
-    /** BDB H.2: the DECLINE_REASON codes an AUTO_DECISION_POLICY may name (absent in a slice test: not checked). */
+    /** H.2: the DECLINE_REASON codes an AUTO_DECISION_POLICY may name (absent in a slice test: not checked). */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private DecisioningMasterValidator decisioning;
 
@@ -236,7 +236,7 @@ public class ConfigService {
             extra.put("illustrative", Boolean.TRUE.equals(ill));
         }
         if (com.helix.common.autodecision.AutoDecisionPolicyValidator.isAutoDecisionPolicy(type)) {
-            // BDB H.2: an automated-decision pack names only figures of record and governed decline
+            // H.2: an automated-decision pack names only figures of record and governed decline
             // reasons; APPROVE_AND_DECLINE and advisory inputs are refused before anything is written.
             List<String> problems = com.helix.common.autodecision.AutoDecisionPolicyValidator.problems(payload,
                     decisioning == null ? null : decisioning.declineCodes());
@@ -247,6 +247,21 @@ public class ConfigService {
             extra.put("autoDecisionPolicyValidated", true);
             extra.put("mode", String.valueOf(payload.get("mode")).toUpperCase());
             extra.put("illustrative", Boolean.TRUE.equals(payload.get("illustrative")));
+        }
+        if (com.helix.common.provisioning.NpaStagingSchema.isNpaStaging(type)) {
+            // Theme Q (Q3): the ECL engine stages, classifies and bands every exposure under this pack, so a draft
+            // it could not read (a missing key, an off-scale grade, a broken ordering) is refused, listing all.
+            List<String> problems = com.helix.common.provisioning.NpaStagingSchema.problems(payload);
+            if (!problems.isEmpty()) {
+                throw ApiException.badRequest("NPA_STAGING draft refused — %d problem(s): %s".formatted(
+                        problems.size(), String.join("; ", problems)));
+            }
+            extra.put("npaStagingValidated", true);
+        }
+        if ("PROVISIONING".equalsIgnoreCase(type)) {
+            // Theme Q (Q5) overlap guard: while an NPA_STAGING is in force, its cuts are not also moved by PROVISIONING.
+            String clash = stagingOverlap(jurisdiction, payload);
+            if (clash != null) throw ApiException.badRequest(clash);
         }
         if ("WORKFLOW_DEFINITION".equalsIgnoreCase(type)) {
             // Theme K: a stage `when` is a CLOSED deal selector (a typo would keep the stage for every deal).
@@ -261,6 +276,27 @@ public class ConfigService {
             List<String> problems = com.helix.common.facility.IslamicPricingSchema.problems(payload);
             if (!problems.isEmpty()) {
                 throw ApiException.badRequest("PRICING draft refused — %d islamic problem(s): %s".formatted(
+                        problems.size(), String.join("; ", problems)));
+            }
+        }
+        if ("CAPITAL_SA".equalsIgnoreCase(type)) {
+            // Theme T5: the optional `islamic` block (capital treatment per contract); absent = nothing checked.
+            List<String> problems = com.helix.common.facility.IslamicCapitalSchema.problems(payload);
+            if (!problems.isEmpty()) {
+                throw ApiException.badRequest("CAPITAL_SA draft refused — %d islamic problem(s): %s".formatted(
+                        problems.size(), String.join("; ", problems)));
+            }
+            // U2 lane b (b-gov-1): the optional due_diligence_required boolean; absent = the deployment default.
+            List<String> dd = com.helix.common.deployment.CapitalDueDiligenceRule.problems(payload);
+            if (!dd.isEmpty()) {
+                throw ApiException.badRequest("CAPITAL_SA draft refused — " + String.join("; ", dd));
+            }
+        }
+        if ("LGD_MAP".equalsIgnoreCase(type)) {
+            // U4 lane c: the optional `guarantee_cover` block (the covered share's LGD per scheme); absent = nothing checked.
+            List<String> problems = com.helix.common.facility.GuaranteeCoverLgdSchema.problems(payload);
+            if (!problems.isEmpty()) {
+                throw ApiException.badRequest("LGD_MAP draft refused — %d guarantee_cover problem(s): %s".formatted(
                         problems.size(), String.join("; ", problems)));
             }
         }
@@ -680,6 +716,17 @@ public class ConfigService {
                         String.join("; ", problems))));
             }
         }
+        if (com.helix.common.provisioning.NpaStagingSchema.isNpaStaging(pack.getType())) {
+            List<String> problems = com.helix.common.provisioning.NpaStagingSchema.problems(pack.getPayload());
+            if (!problems.isEmpty()) {
+                out.add(new Refusal(409, "NPA_STAGING sign-off refused — the draft does not pass the NPA staging "
+                        + "schema — %d problem(s): %s".formatted(problems.size(), String.join("; ", problems))));
+            }
+        }
+        if ("PROVISIONING".equalsIgnoreCase(pack.getType())) {
+            String clash = stagingOverlap(pack.getJurisdiction(), pack.getPayload());
+            if (clash != null) out.add(new Refusal(409, clash));
+        }
         if ("WORKFLOW_DEFINITION".equalsIgnoreCase(pack.getType())) {
             List<String> problems = stageWhenProblems(pack.getPayload());
             if (!problems.isEmpty()) {
@@ -694,6 +741,24 @@ public class ConfigService {
                         .formatted(problems.size(), String.join("; ", problems))));
             }
         }
+        if ("CAPITAL_SA".equalsIgnoreCase(pack.getType())) {
+            List<String> problems = com.helix.common.facility.IslamicCapitalSchema.problems(pack.getPayload());
+            if (!problems.isEmpty()) {
+                out.add(new Refusal(409, "CAPITAL_SA sign-off refused — %d islamic problem(s): %s"
+                        .formatted(problems.size(), String.join("; ", problems))));
+            }
+            List<String> dd = com.helix.common.deployment.CapitalDueDiligenceRule.problems(pack.getPayload());
+            if (!dd.isEmpty()) {
+                out.add(new Refusal(409, "CAPITAL_SA sign-off refused — " + String.join("; ", dd)));
+            }
+        }
+        if ("LGD_MAP".equalsIgnoreCase(pack.getType())) {
+            List<String> problems = com.helix.common.facility.GuaranteeCoverLgdSchema.problems(pack.getPayload());
+            if (!problems.isEmpty()) {
+                out.add(new Refusal(409, "LGD_MAP sign-off refused — %d guarantee_cover problem(s): %s"
+                        .formatted(problems.size(), String.join("; ", problems))));
+            }
+        }
         boolean activating = c == Control.POLICY ? pack.getModelRiskSignedOffBy() != null
                 : pack.getPolicySignedOffBy() != null;
         if (activating) staleReason(pack).ifPresent(m -> out.add(new Refusal(409, m)));
@@ -705,7 +770,7 @@ public class ConfigService {
                     + "&version=" + pack.getVersion() + ", then POST /config/api/rulepacks/" + pack.getId()
                     + "/preview-ack). The preview is read-only."));
         }
-        // BDB week 3, lane b: the activating sign-off of an APPROVE_AND_DECLINE version — the activation fence (until
+        // Week 3, lane b: the activating sign-off of an APPROVE_AND_DECLINE version — the activation fence (until
         // automated approvals are enabled end to end) and the rollout order (owner decision 1).
         if (activating && autoApproveMode(pack)) {
             if (!AUTO_APPROVAL_ENABLED) {
@@ -724,11 +789,19 @@ public class ConfigService {
                     + ", then POST /config/api/rulepacks/" + pack.getId() + "/preview-ack). The preview is read-only "
                     + "and carries no outcome-based discriminatory evidence."));
         }
+        if (com.helix.common.provisioning.NpaStagingSchema.isNpaStaging(pack.getType()) && c == Control.MODEL_RISK
+                && !ActorIdentity.same(pack.getPreviewAckBy(), actor)) {
+            out.add(new Refusal(409, "Model-risk sign-off of an NPA_STAGING pack needs the Staging Impact Preview "
+                    + "recorded by the signer: '" + actor + "' has not recorded it (read GET "
+                    + "/portfolio/api/provisioning/staging/preview?packCode=" + pack.getCode() + "&version="
+                    + pack.getVersion() + ", then POST /config/api/rulepacks/" + pack.getId() + "/preview-ack). The "
+                    + "preview is read-only."));
+        }
         return out;
     }
 
     /**
-     * BDB week 3, lane b: the activation fence (LIFTED: the override of an automated approval and its notice hold are built and green). While false, the activating sign-off of an APPROVE_AND_DECLINE version
+     * Week 3, lane b: the activation fence (LIFTED: the override of an automated approval and its notice hold are built and green). While false, the activating sign-off of an APPROVE_AND_DECLINE version
      * is 409 AUTO_APPROVAL_NOT_ENABLED (decision-service answers MODE_NOT_ENABLED for the mode as well). Lifted in ONE
      * commit, together with decision-service's {@code AutoDecisionService.AUTO_APPROVAL_ENABLED}.
      */
@@ -756,7 +829,7 @@ public class ConfigService {
     }
 
     /**
-     * BDB week 3, owner decision 1 (SHADOW → DECLINE_ONLY → APPROVE_AND_DECLINE), read conservatively and enforced only
+     * Week 3, owner decision 1 (SHADOW → DECLINE_ONLY → APPROVE_AND_DECLINE), read conservatively and enforced only
      * for the step that starts approving: every approving scheme code must have run in an EARLIER, dual-signed
      * DECLINE_ONLY version of the same pack (same jurisdiction and code, a lower version, both signatures recorded).
      * Null when it did; else the refusal text.
@@ -935,6 +1008,23 @@ public class ConfigService {
         return rulePacks.save(pack);
     }
 
+    /**
+     * Theme Q (Q5): while an NPA_STAGING pack is in force for the jurisdiction, a PROVISIONING version that changes a
+     * flat staging key from the active PROVISIONING value is refused (the message), else null.
+     */
+    String stagingOverlap(String jurisdiction, Map<String, Object> payload) {
+        RulePack npa = activePackOrNull(jurisdiction, com.helix.common.provisioning.NpaStagingSchema.TYPE);
+        if (npa == null) return null;
+        RulePack active = activePackOrNull(jurisdiction, "PROVISIONING");
+        List<String> changed = com.helix.common.provisioning.NpaStagingSchema.changedStagingKeys(payload,
+                active == null ? null : active.getPayload());
+        if (changed.isEmpty()) return null;
+        return "STAGING_OVERLAP: NPA_STAGING " + npa.getCode() + " v" + npa.getVersion() + " is in force for "
+                + jurisdiction + " and holds the staging cuts, so a PROVISIONING version may not change "
+                + String.join(", ", changed) + " from the active PROVISIONING value; change the cut in a new "
+                + "NPA_STAGING version instead";
+    }
+
     // ================================================================== impact-preview evidence
 
     /**
@@ -955,6 +1045,8 @@ public class ConfigService {
                         + "AUTO_DECISION_POLICY that decides nothing (mode OFF or SHADOW) — the impact preview is "
                         + "required only before a version that decides cases can activate"));
             }
+        } else if (com.helix.common.provisioning.NpaStagingSchema.isNpaStaging(pack.getType())) {
+            // Theme Q (Q5): every inactive NPA_STAGING version needs the Staging Impact Preview before it activates
         } else if (!PdCalibrationValidator.isPdMap(pack.getType())) {
             out.add(new Refusal(409, "Pack " + pack.getCode() + " v" + pack.getVersion() + " is a " + pack.getType()
                     + ", not a RATING_PD_MAP or an AUTO_DECISION_POLICY — the impact preview applies to those only"));
@@ -1011,12 +1103,16 @@ public class ConfigService {
     /** Which service answers this pack's impact preview. */
     public static String previewSource(RulePack pack) {
         return com.helix.common.autodecision.AutoDecisionPolicyValidator.isAutoDecisionPolicy(pack.getType())
-                ? "decision-service" : "risk-service";
+                ? "decision-service"
+                : com.helix.common.provisioning.NpaStagingSchema.isNpaStaging(pack.getType()) ? "portfolio-service"
+                : "risk-service";
     }
 
     static String previewName(RulePack pack) {
         return com.helix.common.autodecision.AutoDecisionPolicyValidator.isAutoDecisionPolicy(pack.getType())
-                ? "automated-decision impact preview" : "Calibration Impact Preview";
+                ? "automated-decision impact preview"
+                : com.helix.common.provisioning.NpaStagingSchema.isNpaStaging(pack.getType()) ? "Staging Impact Preview"
+                : "Calibration Impact Preview";
     }
 
     // ================================================================== readiness (read-only)

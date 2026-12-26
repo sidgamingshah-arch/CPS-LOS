@@ -30,6 +30,10 @@ import java.util.regex.PatternSyntaxException;
  *   freshness?        — {servedFromRecord (default true; SCREENING false), maxRefreshDays? (caps the provider's)},
  *   facts?            — FACTS only: [{key, path, type: NUMBER | TEXT | DATE | BOOLEAN, required, label?}],
  *   jurisdictions?    — the jurisdiction codes the domain serves (absent = every jurisdiction),
+ *   personScreening?  — SCREENING only, every identifier entered with the request: the domain screens a registered
+ *                       PERSON and is asked only through the individuals screening door, never the hub's generic
+ *                       counterparty doors (Theme P; absent = false, so every other domain reads as before),
+ *   personFacts?      — FACTS + CREDIT_BUREAU only, REQUEST identifiers only, never served from record: a consumer bureau asked only through the individuals bureau door (U4 lane e; absent = false),
  *   illustrative?, note? }
  * </pre>
  *
@@ -98,7 +102,8 @@ public final class ExternalDataDomains {
     public record Spec(String code, String label, SourceSystem source, ExternalData.Owner owner, String connector,
                        List<String> identifiers, List<IdentifierType> identifierTypes, String path,
                        boolean servedFromRecord, Integer maxRefreshDays, List<Fact> facts, List<String> jurisdictions,
-                       boolean illustrative, int version, String maker, String checker) {
+                       boolean illustrative, int version, String maker, String checker, boolean personScreening,
+                       boolean personFacts) {
 
         /** The default request path on a provider's base URL. */
         public String defaultPath() {
@@ -151,6 +156,9 @@ public final class ExternalDataDomains {
             m.put("version", version);
             m.put("maker", maker);
             m.put("checker", checker);
+            // Theme P: stated only when set, so every other domain's view is byte-identical
+            if (personScreening) m.put("personScreening", true);
+            if (personFacts) m.put("personFacts", true);
             return m;
         }
     }
@@ -221,6 +229,17 @@ public final class ExternalDataDomains {
         ExternalData.Domain builtIn = FACTS.equals(connector) || SCREENING.equals(connector) ? null : ExternalData.Domain.parse(connector);
         if (builtIn == null && !FACTS.equals(connector) && !SCREENING.equals(connector)) {
             throw bad("payload.landingConnector must be one of " + names(ExternalData.Domain.values()) + ", FACTS or SCREENING");
+        }
+        // Week U3 (lane d, round 2): Account Aggregator data leaves the bank only under a registered consent, through the
+        // AA connector the consent gate guards. The AA key cannot be re-pointed at another connector, and no other
+        // record may declare Account Aggregator as its source.
+        if (ExternalData.Domain.AA.name().equals(key) && builtIn != ExternalData.Domain.AA) {
+            throw bad("the record key AA is the Account Aggregator domain: it lands only through its own AA connector, "
+                    + "under a registered consent");
+        }
+        if (source == SourceSystem.ACCOUNT_AGGREGATOR && builtIn != ExternalData.Domain.AA) {
+            throw bad("Account Aggregator data lands only through the AA connector, under a registered consent; "
+                    + "a " + connector + " domain cannot declare sourceSystem ACCOUNT_AGGREGATOR");
         }
         if (builtIn != null) {
             if (!builtIn.name().equals(key)) {
@@ -298,6 +317,11 @@ public final class ExternalDataDomains {
             }
             if (k.equals("cpsReference")) throw bad("payload.identifiers cannot rely on cpsReference: a provider does not know it");
             if (identifiers.contains(k)) throw bad("payload.identifiers lists '" + k + "' twice");
+            // U3 lane d: a consent handle belongs to the Account Aggregator that issued it, under its consent
+            if ("consentHandle".equals(k) && !ExternalData.Domain.AA.name().equals(connector)) {
+                throw bad("payload.identifiers cannot name consentHandle: a consent handle is sent only to the "
+                        + "Account Aggregator that issued it, under its consent");
+            }
             identifiers.add(k);
         }
         // ---- path
@@ -375,9 +399,56 @@ public final class ExternalDataDomains {
         if (p.get("illustrative") != null && !(p.get("illustrative") instanceof Boolean)) {
             throw bad("payload.illustrative is true or false");
         }
+        // ---- person screening (Theme P): a domain only the individuals screening door may ask
+        if (p.get("personScreening") != null && !(p.get("personScreening") instanceof Boolean)) {
+            throw bad("payload.personScreening is true or false");
+        }
+        boolean personScreening = Boolean.TRUE.equals(p.get("personScreening"));
+        if (personScreening) {
+            if (!SCREENING.equals(connector)) {
+                throw bad("payload.personScreening applies only to a SCREENING domain (it screens a registered person)");
+            }
+            for (String k : identifiers) {
+                IdentifierType t = types.stream().filter(x -> x.key().equals(k)).findFirst().orElse(null);
+                if (t == null || !"REQUEST".equals(t.source())) {
+                    throw bad("a personScreening domain names the person only by identifiers entered with the request: '"
+                            + k + "' is not a declared identifier type with source REQUEST");
+                }
+            }
+        }
+        // ---- person facts (U4 lane e): a consumer bureau only the individuals bureau door may ask
+        if (p.get("personFacts") != null && !(p.get("personFacts") instanceof Boolean)) {
+            throw bad("payload.personFacts is true or false");
+        }
+        boolean personFacts = Boolean.TRUE.equals(p.get("personFacts"));
+        if (personFacts) {
+            if (!FACTS.equals(connector) || source != SourceSystem.CREDIT_BUREAU) {
+                throw bad("payload.personFacts applies only to a FACTS domain whose sourceSystem is CREDIT_BUREAU (a consumer bureau)");
+            }
+            if (served) {
+                throw bad("a personFacts domain is asked afresh for each person: payload.freshness.servedFromRecord must be false");
+            }
+            if (owner != ExternalData.Owner.COUNTERPARTY) {
+                throw bad("a personFacts domain is asked only through counterparty-service's individuals bureau door:"
+                        + " payload.owner must be COUNTERPARTY");
+            }
+            for (String k : identifiers) {
+                IdentifierType t = types.stream().filter(x -> x.key().equals(k)).findFirst().orElse(null);
+                if (t == null || !"REQUEST".equals(t.source())) {
+                    throw bad("a personFacts domain names the person only by identifiers entered with the request: '"
+                            + k + "' is not a declared identifier type with source REQUEST");
+                }
+            }
+            for (IdentifierType t : types) {
+                String lk = t.key().toLowerCase(Locale.ROOT);
+                if (lk.equals("dob") || lk.contains("birth")) {
+                    throw bad("a personFacts domain never sends a date of birth: identifier type '" + t.key() + "' is refused");
+                }
+            }
+        }
         return new Spec(key, label, source, owner, connector, List.copyOf(identifiers), List.copyOf(types), path, served,
                 maxRefresh, List.copyOf(facts), List.copyOf(jurisdictions), Boolean.TRUE.equals(p.get("illustrative")),
-                version, maker, checker);
+                version, maker, checker, personScreening, personFacts);
     }
 
     // ------------------------------------------------------------------ helpers

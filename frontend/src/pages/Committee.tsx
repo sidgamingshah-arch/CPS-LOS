@@ -8,7 +8,7 @@ import {
   StatusChip, useAction, useAsync, type AsyncResult, type Col,
 } from "../ui";
 import PrecedentsCard from "./PrecedentsCard";
-import { DecisionOutcome, outcomeLabel } from "./DecisionOutcome";
+import { DecisionOutcome, outcomeLabel, decideBody } from "./DecisionOutcome";
 import { decideConsequence } from "./gate-consequence";
 import { ExposureNormsTable } from "./ExposureNorms";
 
@@ -132,6 +132,7 @@ export default function Committee() {
             <NavLink to="cockpit" kind="chip">Decision Cockpit →</NavLink>
             <NavLink to="coi" kind="chip">Conflict of Interest →</NavLink>
             <NavLink to="commentary" kind="chip">Proposal Commentary →</NavLink>
+            <NavLink to="committeemeetings" kind="chip">Committee Meetings →</NavLink>
           </>
         } />
       <RequireDeal title="Pick a routed deal" sub="Choose a deal whose decision was routed to a committee tier in the Deal picker above.">
@@ -216,8 +217,7 @@ function Room({ reference, deal, d, reloadDecision }: { reference: string; deal:
                   ["Voter", <span className="ref">{actor}</span>],
                 ]} />
               }
-              onDecide={(o) => decision.decide(reference,
-                { outcome: o.outcome, role: d.requiredAuthority, rationale: o.rationale, conditions: o.conditions }, actor)} />
+              onDecide={(o) => decision.decide(reference, decideBody(o, d.requiredAuthority), actor)} />
           </div>
         </Card>
       )}

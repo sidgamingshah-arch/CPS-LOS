@@ -12,6 +12,13 @@ from cam.common.errors import ApiError
 from cam.services.genai import providers
 
 
+@pytest.fixture(autouse=True)
+def _egress_lists_the_example_host(monkeypatch):
+    # make_provider / make_embedder hold every client to the model egress list (CPS U4f): the example host this
+    # module builds clients for is listed, as an operator would list it.
+    monkeypatch.setenv("CAM_LLM_EGRESS_ALLOWED_HOSTS", "localhost,127.0.0.1,::1,res.openai.azure.com")
+
+
 def _azure_settings(monkeypatch, *, reasoning=False, key="az-secret-123"):
     s = get_settings("tests")
     monkeypatch.setattr(s, "llm_provider", "azure")

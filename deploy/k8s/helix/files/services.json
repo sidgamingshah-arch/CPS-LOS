@@ -1,0 +1,458 @@
+{
+  "contract": "helix.deploy.k8s-services/1",
+  "note": "The ONE service catalogue of the Kubernetes reference (docs/DEPLOYMENT-K8S.md). Every template under deploy/k8s/helix/templates reads it with .Files.Get, so values cannot change the runtime shape. It mirrors deploy/aws/services.json field for field and value for value, except the closed difference table that scripts/_deploy_k8s_lint.py checks (KC9). Placeholders in environment: {db_host} {object_store_endpoint} {object_store_bucket} {object_store_region} {object_store_path_style} {ui_hostname} {api_hostname} {ingress_proxy_cidrs} {pod_cidrs}. secrets are names only: each reaches the pod as a secretKeyRef named in the values file's secrets map.",
+  "services": {
+    "config-service": {
+      "kind": "JAVA",
+      "port": 8081,
+      "health": "/actuator/health",
+      "desiredCount": 2,
+      "cpu": 1024,
+      "memory": 2048,
+      "poolSize": 10,
+      "calls": {
+        "AUTOSCORING_SERVICE_URL": "http://autoscoring:8093",
+        "DECISION_SERVICE_URL": "http://decision-service:8085",
+        "LIMIT_SERVICE_URL": "http://limit-service:8088",
+        "RISK_SERVICE_URL": "http://risk-service:8084"
+      },
+      "environment": {
+        "SERVER_PORT": "8081",
+        "SERVER_FORWARD_HEADERS_STRATEGY": "NONE",
+        "HELIX_DB": "postgres",
+        "HELIX_DB_URL": "jdbc:postgresql://{db_host}:5432/helix?sslmode=require",
+        "HELIX_DB_USER": "helix_app",
+        "HELIX_DB_POOL_SIZE": "10",
+        "HELIX_DMS_STORE": "s3",
+        "HELIX_DMS_S3_ENDPOINT": "{object_store_endpoint}",
+        "HELIX_DMS_S3_BUCKET": "{object_store_bucket}",
+        "HELIX_DMS_S3_REGION": "{object_store_region}",
+        "HELIX_DMS_S3_PATH_STYLE": "{object_store_path_style}",
+        "HELIX_DMS_S3_CREDENTIALS": "static",
+        "HELIX_DMS_S3_KEY_PREFIX": "config-service/"
+      },
+      "secrets": [
+        "HELIX_DB_PASSWORD",
+        "HELIX_FIELD_KEY",
+        "HELIX_AUTH_SECRET",
+        "HELIX_DMS_S3_ACCESS_KEY",
+        "HELIX_DMS_S3_SECRET_KEY"
+      ]
+    },
+    "counterparty-service": {
+      "kind": "JAVA",
+      "port": 8082,
+      "health": "/actuator/health",
+      "desiredCount": 2,
+      "cpu": 1024,
+      "memory": 2048,
+      "poolSize": 10,
+      "calls": {
+        "CONFIG_SERVICE_URL": "http://config-service:8081",
+        "COPILOT_SERVICE_URL": "http://copilot-service:8087",
+        "DECISION_SERVICE_URL": "http://decision-service:8085",
+        "LIMIT_SERVICE_URL": "http://limit-service:8088",
+        "ORIGINATION_SERVICE_URL": "http://origination-service:8083",
+        "PORTFOLIO_SERVICE_URL": "http://portfolio-service:8086",
+        "RISK_SERVICE_URL": "http://risk-service:8084",
+        "WORKFLOW_SERVICE_URL": "http://workflow-service:8089"
+      },
+      "environment": {
+        "SERVER_PORT": "8082",
+        "SERVER_FORWARD_HEADERS_STRATEGY": "NONE",
+        "HELIX_DB": "postgres",
+        "HELIX_DB_URL": "jdbc:postgresql://{db_host}:5432/helix?sslmode=require",
+        "HELIX_DB_USER": "helix_app",
+        "HELIX_DB_POOL_SIZE": "10",
+        "HELIX_DMS_STORE": "s3",
+        "HELIX_DMS_S3_ENDPOINT": "{object_store_endpoint}",
+        "HELIX_DMS_S3_BUCKET": "{object_store_bucket}",
+        "HELIX_DMS_S3_REGION": "{object_store_region}",
+        "HELIX_DMS_S3_PATH_STYLE": "{object_store_path_style}",
+        "HELIX_DMS_S3_CREDENTIALS": "static",
+        "HELIX_DMS_S3_KEY_PREFIX": "counterparty-service/"
+      },
+      "secrets": [
+        "HELIX_DB_PASSWORD",
+        "HELIX_FIELD_KEY",
+        "HELIX_TOKENISATION_KEY",
+        "HELIX_DMS_S3_ACCESS_KEY",
+        "HELIX_DMS_S3_SECRET_KEY"
+      ]
+    },
+    "origination-service": {
+      "kind": "JAVA",
+      "port": 8083,
+      "health": "/actuator/health",
+      "desiredCount": 2,
+      "cpu": 1024,
+      "memory": 2048,
+      "poolSize": 10,
+      "calls": {
+        "CONFIG_SERVICE_URL": "http://config-service:8081",
+        "COUNTERPARTY_SERVICE_URL": "http://counterparty-service:8082",
+        "DECISION_SERVICE_URL": "http://decision-service:8085",
+        "FINEXTRACT_SERVICE_URL": "http://finextract:8091",
+        "LIMIT_SERVICE_URL": "http://limit-service:8088",
+        "WORKFLOW_SERVICE_URL": "http://workflow-service:8089"
+      },
+      "environment": {
+        "SERVER_PORT": "8083",
+        "SERVER_FORWARD_HEADERS_STRATEGY": "NONE",
+        "HELIX_DB": "postgres",
+        "HELIX_DB_URL": "jdbc:postgresql://{db_host}:5432/helix?sslmode=require",
+        "HELIX_DB_USER": "helix_app",
+        "HELIX_DB_POOL_SIZE": "10",
+        "HELIX_DMS_STORE": "s3",
+        "HELIX_DMS_S3_ENDPOINT": "{object_store_endpoint}",
+        "HELIX_DMS_S3_BUCKET": "{object_store_bucket}",
+        "HELIX_DMS_S3_REGION": "{object_store_region}",
+        "HELIX_DMS_S3_PATH_STYLE": "{object_store_path_style}",
+        "HELIX_DMS_S3_CREDENTIALS": "static",
+        "HELIX_DMS_S3_KEY_PREFIX": "origination-service/"
+      },
+      "secrets": [
+        "HELIX_DB_PASSWORD",
+        "HELIX_FIELD_KEY",
+        "HELIX_DMS_S3_ACCESS_KEY",
+        "HELIX_DMS_S3_SECRET_KEY"
+      ]
+    },
+    "risk-service": {
+      "kind": "JAVA",
+      "port": 8084,
+      "health": "/actuator/health",
+      "desiredCount": 2,
+      "cpu": 1024,
+      "memory": 2048,
+      "poolSize": 10,
+      "calls": {
+        "AUTOSCORING_SERVICE_URL": "http://autoscoring:8093",
+        "CONFIG_SERVICE_URL": "http://config-service:8081",
+        "COUNTERPARTY_SERVICE_URL": "http://counterparty-service:8082",
+        "ORIGINATION_SERVICE_URL": "http://origination-service:8083",
+        "WORKFLOW_SERVICE_URL": "http://workflow-service:8089"
+      },
+      "environment": {
+        "SERVER_PORT": "8084",
+        "SERVER_FORWARD_HEADERS_STRATEGY": "NONE",
+        "HELIX_DB": "postgres",
+        "HELIX_DB_URL": "jdbc:postgresql://{db_host}:5432/helix?sslmode=require",
+        "HELIX_DB_USER": "helix_app",
+        "HELIX_DB_POOL_SIZE": "10",
+        "HELIX_DMS_STORE": "s3",
+        "HELIX_DMS_S3_ENDPOINT": "{object_store_endpoint}",
+        "HELIX_DMS_S3_BUCKET": "{object_store_bucket}",
+        "HELIX_DMS_S3_REGION": "{object_store_region}",
+        "HELIX_DMS_S3_PATH_STYLE": "{object_store_path_style}",
+        "HELIX_DMS_S3_CREDENTIALS": "static",
+        "HELIX_DMS_S3_KEY_PREFIX": "risk-service/"
+      },
+      "secrets": [
+        "HELIX_DB_PASSWORD",
+        "HELIX_FIELD_KEY",
+        "HELIX_DMS_S3_ACCESS_KEY",
+        "HELIX_DMS_S3_SECRET_KEY"
+      ]
+    },
+    "decision-service": {
+      "kind": "JAVA",
+      "port": 8085,
+      "health": "/actuator/health",
+      "desiredCount": 2,
+      "cpu": 1024,
+      "memory": 2048,
+      "poolSize": 10,
+      "calls": {
+        "AICAM_SERVICE_URL": "http://aicam:8092",
+        "CONFIG_SERVICE_URL": "http://config-service:8081",
+        "COUNTERPARTY_SERVICE_URL": "http://counterparty-service:8082",
+        "LIMIT_SERVICE_URL": "http://limit-service:8088",
+        "ORIGINATION_SERVICE_URL": "http://origination-service:8083",
+        "PORTFOLIO_SERVICE_URL": "http://portfolio-service:8086",
+        "RISK_SERVICE_URL": "http://risk-service:8084",
+        "WORKFLOW_SERVICE_URL": "http://workflow-service:8089"
+      },
+      "environment": {
+        "SERVER_PORT": "8085",
+        "SERVER_FORWARD_HEADERS_STRATEGY": "NONE",
+        "HELIX_DB": "postgres",
+        "HELIX_DB_URL": "jdbc:postgresql://{db_host}:5432/helix?sslmode=require",
+        "HELIX_DB_USER": "helix_app",
+        "HELIX_DB_POOL_SIZE": "10",
+        "HELIX_DMS_STORE": "s3",
+        "HELIX_DMS_S3_ENDPOINT": "{object_store_endpoint}",
+        "HELIX_DMS_S3_BUCKET": "{object_store_bucket}",
+        "HELIX_DMS_S3_REGION": "{object_store_region}",
+        "HELIX_DMS_S3_PATH_STYLE": "{object_store_path_style}",
+        "HELIX_DMS_S3_CREDENTIALS": "static",
+        "HELIX_DMS_S3_KEY_PREFIX": "decision-service/"
+      },
+      "secrets": [
+        "HELIX_DB_PASSWORD",
+        "HELIX_FIELD_KEY",
+        "HELIX_DMS_S3_ACCESS_KEY",
+        "HELIX_DMS_S3_SECRET_KEY"
+      ]
+    },
+    "portfolio-service": {
+      "kind": "JAVA",
+      "port": 8086,
+      "health": "/actuator/health",
+      "desiredCount": 2,
+      "cpu": 1024,
+      "memory": 2048,
+      "poolSize": 10,
+      "calls": {
+        "CONFIG_SERVICE_URL": "http://config-service:8081",
+        "COUNTERPARTY_SERVICE_URL": "http://counterparty-service:8082",
+        "DECISION_SERVICE_URL": "http://decision-service:8085",
+        "LIMIT_SERVICE_URL": "http://limit-service:8088",
+        "ORIGINATION_SERVICE_URL": "http://origination-service:8083",
+        "RISK_SERVICE_URL": "http://risk-service:8084",
+        "WORKFLOW_SERVICE_URL": "http://workflow-service:8089"
+      },
+      "environment": {
+        "SERVER_PORT": "8086",
+        "SERVER_FORWARD_HEADERS_STRATEGY": "NONE",
+        "HELIX_DB": "postgres",
+        "HELIX_DB_URL": "jdbc:postgresql://{db_host}:5432/helix?sslmode=require",
+        "HELIX_DB_USER": "helix_app",
+        "HELIX_DB_POOL_SIZE": "10",
+        "HELIX_DMS_STORE": "s3",
+        "HELIX_DMS_S3_ENDPOINT": "{object_store_endpoint}",
+        "HELIX_DMS_S3_BUCKET": "{object_store_bucket}",
+        "HELIX_DMS_S3_REGION": "{object_store_region}",
+        "HELIX_DMS_S3_PATH_STYLE": "{object_store_path_style}",
+        "HELIX_DMS_S3_CREDENTIALS": "static",
+        "HELIX_DMS_S3_KEY_PREFIX": "portfolio-service/"
+      },
+      "secrets": [
+        "HELIX_DB_PASSWORD",
+        "HELIX_FIELD_KEY",
+        "HELIX_DMS_S3_ACCESS_KEY",
+        "HELIX_DMS_S3_SECRET_KEY"
+      ]
+    },
+    "copilot-service": {
+      "kind": "JAVA",
+      "port": 8087,
+      "health": "/actuator/health",
+      "desiredCount": 2,
+      "cpu": 1024,
+      "memory": 2048,
+      "poolSize": 10,
+      "calls": {
+        "CONFIG_SERVICE_URL": "http://config-service:8081",
+        "COUNTERPARTY_SERVICE_URL": "http://counterparty-service:8082",
+        "DECISION_SERVICE_URL": "http://decision-service:8085",
+        "LIMIT_SERVICE_URL": "http://limit-service:8088",
+        "ORIGINATION_SERVICE_URL": "http://origination-service:8083",
+        "PORTFOLIO_SERVICE_URL": "http://portfolio-service:8086",
+        "RISK_SERVICE_URL": "http://risk-service:8084",
+        "WORKFLOW_SERVICE_URL": "http://workflow-service:8089"
+      },
+      "environment": {
+        "SERVER_PORT": "8087",
+        "SERVER_FORWARD_HEADERS_STRATEGY": "NONE",
+        "HELIX_DB": "postgres",
+        "HELIX_DB_URL": "jdbc:postgresql://{db_host}:5432/helix?sslmode=require",
+        "HELIX_DB_USER": "helix_app",
+        "HELIX_DB_POOL_SIZE": "10",
+        "HELIX_DMS_STORE": "s3",
+        "HELIX_DMS_S3_ENDPOINT": "{object_store_endpoint}",
+        "HELIX_DMS_S3_BUCKET": "{object_store_bucket}",
+        "HELIX_DMS_S3_REGION": "{object_store_region}",
+        "HELIX_DMS_S3_PATH_STYLE": "{object_store_path_style}",
+        "HELIX_DMS_S3_CREDENTIALS": "static",
+        "HELIX_DMS_S3_KEY_PREFIX": "copilot-service/"
+      },
+      "secrets": [
+        "HELIX_DB_PASSWORD",
+        "HELIX_FIELD_KEY",
+        "HELIX_DMS_S3_ACCESS_KEY",
+        "HELIX_DMS_S3_SECRET_KEY"
+      ]
+    },
+    "limit-service": {
+      "kind": "JAVA",
+      "port": 8088,
+      "health": "/actuator/health",
+      "desiredCount": 2,
+      "cpu": 1024,
+      "memory": 2048,
+      "poolSize": 10,
+      "calls": {
+        "CONFIG_SERVICE_URL": "http://config-service:8081",
+        "COUNTERPARTY_SERVICE_URL": "http://counterparty-service:8082",
+        "DECISION_SERVICE_URL": "http://decision-service:8085",
+        "ORIGINATION_SERVICE_URL": "http://origination-service:8083"
+      },
+      "environment": {
+        "SERVER_PORT": "8088",
+        "SERVER_FORWARD_HEADERS_STRATEGY": "NONE",
+        "HELIX_DB": "postgres",
+        "HELIX_DB_URL": "jdbc:postgresql://{db_host}:5432/helix?sslmode=require",
+        "HELIX_DB_USER": "helix_app",
+        "HELIX_DB_POOL_SIZE": "10",
+        "HELIX_DMS_STORE": "s3",
+        "HELIX_DMS_S3_ENDPOINT": "{object_store_endpoint}",
+        "HELIX_DMS_S3_BUCKET": "{object_store_bucket}",
+        "HELIX_DMS_S3_REGION": "{object_store_region}",
+        "HELIX_DMS_S3_PATH_STYLE": "{object_store_path_style}",
+        "HELIX_DMS_S3_CREDENTIALS": "static",
+        "HELIX_DMS_S3_KEY_PREFIX": "limit-service/"
+      },
+      "secrets": [
+        "HELIX_DB_PASSWORD",
+        "HELIX_FIELD_KEY",
+        "HELIX_DMS_S3_ACCESS_KEY",
+        "HELIX_DMS_S3_SECRET_KEY"
+      ]
+    },
+    "workflow-service": {
+      "kind": "JAVA",
+      "port": 8089,
+      "health": "/actuator/health",
+      "desiredCount": 2,
+      "cpu": 1024,
+      "memory": 2048,
+      "poolSize": 10,
+      "calls": {
+        "CONFIG_SERVICE_URL": "http://config-service:8081",
+        "COUNTERPARTY_SERVICE_URL": "http://counterparty-service:8082",
+        "DECISION_SERVICE_URL": "http://decision-service:8085",
+        "ORIGINATION_SERVICE_URL": "http://origination-service:8083",
+        "RISK_SERVICE_URL": "http://risk-service:8084"
+      },
+      "environment": {
+        "SERVER_PORT": "8089",
+        "SERVER_FORWARD_HEADERS_STRATEGY": "NONE",
+        "HELIX_DB": "postgres",
+        "HELIX_DB_URL": "jdbc:postgresql://{db_host}:5432/helix?sslmode=require",
+        "HELIX_DB_USER": "helix_app",
+        "HELIX_DB_POOL_SIZE": "10",
+        "HELIX_DMS_STORE": "s3",
+        "HELIX_DMS_S3_ENDPOINT": "{object_store_endpoint}",
+        "HELIX_DMS_S3_BUCKET": "{object_store_bucket}",
+        "HELIX_DMS_S3_REGION": "{object_store_region}",
+        "HELIX_DMS_S3_PATH_STYLE": "{object_store_path_style}",
+        "HELIX_DMS_S3_CREDENTIALS": "static",
+        "HELIX_DMS_S3_KEY_PREFIX": "workflow-service/"
+      },
+      "secrets": [
+        "HELIX_DB_PASSWORD",
+        "HELIX_FIELD_KEY",
+        "HELIX_DMS_S3_ACCESS_KEY",
+        "HELIX_DMS_S3_SECRET_KEY"
+      ]
+    },
+    "gateway-service": {
+      "kind": "GATEWAY",
+      "port": 8080,
+      "health": "/actuator/health",
+      "desiredCount": 2,
+      "cpu": 512,
+      "memory": 1024,
+      "calls": {
+        "AICAM_SERVICE_URL": "http://aicam:8092",
+        "AUTOSCORING_SERVICE_URL": "http://autoscoring:8093",
+        "CONFIG_SERVICE_URL": "http://config-service:8081",
+        "COPILOT_SERVICE_URL": "http://copilot-service:8087",
+        "COUNTERPARTY_SERVICE_URL": "http://counterparty-service:8082",
+        "DECISION_SERVICE_URL": "http://decision-service:8085",
+        "FINEXTRACT_SERVICE_URL": "http://finextract:8091",
+        "LIMIT_SERVICE_URL": "http://limit-service:8088",
+        "ORIGINATION_SERVICE_URL": "http://origination-service:8083",
+        "PORTFOLIO_SERVICE_URL": "http://portfolio-service:8086",
+        "RISK_SERVICE_URL": "http://risk-service:8084",
+        "WORKFLOW_SERVICE_URL": "http://workflow-service:8089"
+      },
+      "environment": {
+        "SERVER_PORT": "8080",
+        "SERVER_FORWARD_HEADERS_STRATEGY": "NONE",
+        "HELIX_AUTH_MODE": "ENFORCED",
+        "HELIX_ALLOWED_ORIGINS": "https://{ui_hostname}",
+        "HELIX_GATEWAY_TRUSTED_PROXIES": "{ingress_proxy_cidrs}"
+      },
+      "secrets": [
+        "HELIX_AUTH_SECRET"
+      ]
+    },
+    "finextract": {
+      "kind": "MODULE",
+      "port": 8091,
+      "health": "/health",
+      "desiredCount": 1,
+      "cpu": 1024,
+      "memory": 2048,
+      "calls": {},
+      "callers": [
+        "gateway-service",
+        "origination-service"
+      ],
+      "environment": {
+        "CPS_EMBEDDED": "1"
+      },
+      "secrets": [],
+      "store": "/data",
+      "storeSize": "20Gi"
+    },
+    "aicam": {
+      "kind": "MODULE",
+      "port": 8092,
+      "health": "/health",
+      "desiredCount": 1,
+      "cpu": 2048,
+      "memory": 4096,
+      "calls": {},
+      "callers": [
+        "decision-service",
+        "gateway-service"
+      ],
+      "environment": {
+        "CPS_EMBEDDED": "1",
+        "CAM_BIND_HOST": "0.0.0.0",
+        "CAM_GATEWAY_PORT": "8092",
+        "CAM_DATA_DIR": "/data",
+        "CAM_CPS_TRUSTED_CLIENTS": "127.0.0.1/32,::1/128,{pod_cidrs}"
+      },
+      "secrets": [],
+      "store": "/data",
+      "storeSize": "20Gi"
+    },
+    "autoscoring": {
+      "kind": "MODULE",
+      "port": 8093,
+      "health": "/api/health",
+      "desiredCount": 1,
+      "cpu": 512,
+      "memory": 1024,
+      "calls": {},
+      "callers": [
+        "config-service",
+        "gateway-service",
+        "risk-service"
+      ],
+      "environment": {
+        "CPS_EMBEDDED": "1",
+        "CPS_AUTOSCORING_ALLOWED_HOSTS": "autoscoring,localhost,127.0.0.1",
+        "AUTOSCORING_LLM": "fixture"
+      },
+      "secrets": [],
+      "store": "/data",
+      "storeSize": "5Gi"
+    },
+    "frontend": {
+      "kind": "UI",
+      "port": 8080,
+      "health": "/",
+      "desiredCount": 2,
+      "cpu": 256,
+      "memory": 512,
+      "calls": {},
+      "environment": {},
+      "secrets": []
+    }
+  }
+}

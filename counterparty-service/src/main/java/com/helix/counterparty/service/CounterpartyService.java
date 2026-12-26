@@ -103,6 +103,8 @@ public class CounterpartyService {
         cp.setCreatedBy(actor);   // maker — anchors the maker≠checker KYC sign-off gate
         // Owning RM: explicit if supplied, else the creating actor owns coverage by default.
         cp.setRmId(req.rmId() != null && !req.rmId().isBlank() ? req.rmId().trim() : actor);
+        // Org hierarchy I (U1): checked against ORG_UNIT by the create endpoint, outside this transaction.
+        cp.setHomeBranchCode(com.helix.common.org.OrgStructurePolicy.normaliseCode(req.homeBranchCode()));
         // Optional borrower-group tag: find-or-create the group and link it for combined exposure.
         Long groupId = resolveGroupTag(req.groupTag(), actor);
         if (groupId != null) {
@@ -303,18 +305,9 @@ public class CounterpartyService {
 
     /** Best-effort default analysis currency from the jurisdiction, then the country ISO. */
     private String defaultCurrencyFor(String jurisdiction, String country) {
-        String j = jurisdiction == null ? "" : jurisdiction.toUpperCase();
-        if (j.startsWith("IN")) return "INR";
-        if (j.startsWith("AE")) return "AED";
-        String c = country == null ? "" : country.toUpperCase();
-        return switch (c) {
-            case "IN" -> "INR";
-            case "AE" -> "AED";
-            case "US" -> "USD";
-            case "GB", "UK" -> "GBP";
-            case "SG" -> "SGD";
-            default -> null;
-        };
+        // helix.deployment.currency-by-jurisdiction (prefix, in order), then helix.deployment.currency-by-country
+        // (exact), else null; the shipped maps are the literals this method held (U2 lane b).
+        return com.helix.common.deployment.DeploymentDefaults.presentationCurrencyFor(jurisdiction, country);
     }
 
     @Transactional(readOnly = true)
@@ -369,6 +362,10 @@ public class CounterpartyService {
                 .orElseThrow(() -> ApiException.notFound("No counterparty: " + reference));
     }
 
+    /** Theme P (week 4): the KYC sign-off gate on people; optional, so a slice without the register signs off as before. */
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.beans.factory.ObjectProvider<com.helix.counterparty.individual.IndividualKycGate> peopleGateProvider;
+
     /**
      * Final CDD risk-tier sign-off (PRD §1 HITL gate). Two conditions, both enforced here:
      * (1) maker≠checker — the named human who signs off must differ from the counterparty's
@@ -420,6 +417,9 @@ public class CounterpartyService {
                     "Cannot sign off CDD: mandatory borrower-profile tab(s) incomplete — "
                             + String.join(", ", completeness.blockingTabs()));
         }
+        // Theme P (week 4): the people gate of INDIVIDUAL_IDENTITY_POLICY (shipped OFF); null unless in force and passed.
+        com.helix.counterparty.individual.IndividualKycGate peopleGate = peopleGateProvider == null ? null : peopleGateProvider.getIfAvailable();
+        Map<String, Object> peopleGateDetail = peopleGate == null ? null : peopleGate.requireReady(cp, actor);
         cp.setKycStatus(KycStatus.VERIFIED.name());
         cp.setVerifiedBy(actor);
         Instant verifiedAt = Instant.now();
@@ -430,7 +430,7 @@ public class CounterpartyService {
                 .plusMonths(config.reKycMonths(cp.getJurisdiction(), cp.getCddTier())));
         audit.human(actor, "KYC_VERIFIED", "Counterparty", cp.getReference(),
                 "CDD risk tier %s signed off; KYC verified".formatted(cp.getCddTier()),
-                Map.of("cddTier", cp.getCddTier()));
+                peopleGateDetail == null ? Map.of("cddTier", cp.getCddTier()) : Map.of("cddTier", cp.getCddTier(), "peopleGate", peopleGateDetail));
         return repository.save(cp);
     }
 

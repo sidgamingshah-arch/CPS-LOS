@@ -38,7 +38,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * BDB H.3 — the automated decision path, inside {@link DecisionService#initiate} before DoA routing, under the
+ * H.3 — the automated decision path, inside {@link DecisionService#initiate} before DoA routing, under the
  * route lock. Deterministic and pinned: the jurisdiction's active, dual-signed AUTO_DECISION_POLICY pack is
  * evaluated by helix-common {@link AutoDecisionEvaluator} over facts of record only (a confirmed spread, the
  * confirmed rating, the price of record, KYC / screening, EWS, exposure norms, eligibility).
@@ -82,7 +82,7 @@ public class AutoDecisionService {
     private final RestClient counterparty;
     private final RestClient portfolio;
 
-    /** BDB H.5: the kill switch, read at every evaluation (the one suspension register). */
+    /** H.5: the kill switch, read at every evaluation (the one suspension register). */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private AutoDecisionControlService control;
 
@@ -103,7 +103,7 @@ public class AutoDecisionService {
     static final String SUSPENDED = "SUSPENDED:";
     static final String REASON_CODE_INACTIVE = "REASON_CODE_INACTIVE:";
     static final String REASON_CODES_UNREADABLE = "REASON_CODES_UNREADABLE:";
-    /** BDB week 3: the lane's own checks before an automated approval (not the pack's outcome — replay states them). */
+    /** Week 3: the lane's own checks before an automated approval (not the pack's outcome — replay states them). */
     static final String APPROVAL_AUTHORITY = "APPROVAL_AUTHORITY:";
     static final String APPROVAL_ELIGIBILITY = "APPROVAL_ELIGIBILITY:";
     static final String STANDING_DECISION = "STANDING_DECISION:";
@@ -112,7 +112,7 @@ public class AutoDecisionService {
     static final String MODE_NOT_ENABLED = "MODE_NOT_ENABLED:";
 
     /**
-     * BDB week 3: the fence on automated approvals (LIFTED, see config-service). While false, an APPROVE_AND_DECLINE pack that somehow became
+     * Week 3: the fence on automated approvals (LIFTED, see config-service). While false, an APPROVE_AND_DECLINE pack that somehow became
      * active decides nothing (REFER {@code MODE_NOT_ENABLED}), as config-service refuses to activate one
      * ({@code AUTO_APPROVAL_NOT_ENABLED}). Lifted in one commit of its own, with config's.
      */
@@ -149,7 +149,7 @@ public class AutoDecisionService {
 
     /**
      * What routing does next. {@code decided} non-null = the deal was decided automatically: return it, route nothing.
-     * {@code evaluated} states which evaluation the lane used (BDB H.7 review fix a-r2-5: a channel's REFER cites exactly
+     * {@code evaluated} states which evaluation the lane used (H.7 review fix a-r2-5: a channel's REFER cites exactly
      * it, never a row it merely finds); null where nothing was evaluated (no pack / unreadable, or a reversing route).
      */
     public record Step(CreditDecision decided, PendingShadow shadow, Evaluated evaluated) {
@@ -161,7 +161,7 @@ public class AutoDecisionService {
     }
 
     /**
-     * BDB H.7 (review fix a-r2-5): the evaluation a route's automated lane used — the pack and mode the lane itself read,
+     * H.7 (review fix a-r2-5): the evaluation a route's automated lane used — the pack and mode the lane itself read,
      * the REFER row it wrote or its dedupe matched ({@code autoDecisionId}; null when it recorded none) and whether that
      * row was already recorded before ({@code recordedBefore}: the same evaluation, matched), and {@code note}, why it
      * recorded none (OFF, SHADOW, taken over, a repeat of a superseded decision, a failed write). Read-only bookkeeping
@@ -237,7 +237,7 @@ public class AutoDecisionService {
 
     /**
      * {@link #evaluate(RouteFacts, String)} on a route of a deal whose automated decline a person has taken over
-     * ({@code takenOver}: an override or an appeal superseded it — BDB H.4). People decide such a deal from then on, so
+     * ({@code takenOver}: an override or an appeal superseded it — H.4). People decide such a deal from then on, so
      * a deciding mode is not evaluated again: REFER with nothing written, exactly as on the reversal's own route (the
      * same facts under the same pack would otherwise hand back the superseded decline, and new facts would decline a
      * case people are reviewing). OFF stays silent and SHADOW, which decides nothing, records as on any route — both
@@ -253,7 +253,7 @@ public class AutoDecisionService {
         if ("OFF".equals(mode)) {   // shipped default: silent, byte-identical
             return new Step(null, null, Evaluated.of(pack, mode, null, "OFF"));
         }
-        if (takenOver && !"SHADOW".equals(mode)) {   // BDB H.4: people decide it now
+        if (takenOver && !"SHADOW".equals(mode)) {   // H.4: people decide it now
             return new Step(null, null, Evaluated.of(pack, mode, null,
                     "TAKEN_OVER: an override or an appeal superseded its automated decline; people decide it"));
         }
@@ -310,7 +310,7 @@ public class AutoDecisionService {
             // submit) is answered with it, before the standing-decision check would send it to people.
             CreditDecision same = sameApproval(f.reference(), pack, rowKey(r, mode, "AUTO_APPROVE"));
             if (same != null) return new Step(same, null);
-            // BDB week 3: the lane's own checks before an approval — the decision of record, eligibility exactly
+            // Week 3: the lane's own checks before an approval — the decision of record, eligibility exactly
             // ELIGIBLE, the DoA tier the case routes to now (run dry) within maxAuthority. Each one's input is pinned.
             Map<String, Object> scheme = scheme(payload, r.schemeCode());
             Map<String, Object> gates = new LinkedHashMap<>();
@@ -330,7 +330,7 @@ public class AutoDecisionService {
                     + "enabled — a person decides") : List.of();
             return referred(pack, mode, refer(f.reference(), pack, mode, r, pins, extra));
         }
-        // BDB week 3 (owner decision 5, H.4's takenOver extended): the lane never decides over a standing approval of
+        // Week 3 (owner decision 5, H.4's takenOver extended): the lane never decides over a standing approval of
         // record — a person's or its own. A re-route of such a deal goes to people.
         CreditDecision standing = standingApproval(f.reference());
         if (standing != null) {
@@ -434,7 +434,7 @@ public class AutoDecisionService {
         AutoDecisionEvaluator.Result r = AutoDecisionEvaluator.evaluate(a.getPackCode(), a.getPackVersion(),
                 payload, deal, evidence, facts);
         String recordedOutcome = a.getOutcome();
-        // BDB week 3: an AUTO_APPROVE is the lane's outcome only under APPROVE_AND_DECLINE (a DECLINE_ONLY pack
+        // Week 3: an AUTO_APPROVE is the lane's outcome only under APPROVE_AND_DECLINE (a DECLINE_ONLY pack
         // REFERs it as APPROVAL_NOT_AUTOMATED, which replay keeps reproducing as REFER).
         String replayed = r.outcome() == AutoDecisionEvaluator.Outcome.AUTO_DECLINE ? "AUTO_DECLINE"
                 : r.outcome() == AutoDecisionEvaluator.Outcome.AUTO_APPROVE
@@ -484,7 +484,7 @@ public class AutoDecisionService {
     // ================================================================ internals
 
     /**
-     * The one write path of an automated decision (BDB week 3: shared by declines and approvals). An AUTO_DECLINE is a
+     * The one write path of an automated decision (week 3: shared by declines and approvals). An AUTO_DECLINE is a
      * DECIDED / DECLINE row with its reason codes; an AUTO_APPROVE is APPROVE, or CONDITIONAL_APPROVE carrying the
      * scheme's standard conditions as titles and as SANCTION CPs (the human decide's own materialiser). Everything
      * else — the policy marker, the two signers, AUTOMATED_POLICY, the pins, the audit, the outbox — is common.
@@ -506,7 +506,7 @@ public class AutoDecisionService {
             if (prior != null && prior.getDecisionId() != null) {
                 CreditDecision existing = decisions.findById(prior.getDecisionId()).orElse(null);
                 if (existing != null) {
-                    // BDB H.4: a decline a later row supersedes (an override / appeal took it over) is never handed
+                    // H.4: a decline a later row supersedes (an override / appeal took it over) is never handed
                     // back as the route's answer: nothing is decided, and the deal goes to people. Defence in depth —
                     // a route of a taken-over deal does not reach here (DecisionService passes takenOver).
                     CreditDecision later = decisions.findFirstByApplicationReferenceAndSupersedesDecisionIdOrderByIdAsc(
@@ -712,7 +712,7 @@ public class AutoDecisionService {
     private void gather(RouteFacts f, Map<String, Object> payload, Map<String, Boolean> evidence,
                         Map<String, Object> facts, List<String> notes) {
         CreditInputsDto in = f.inputs();
-        // BDB week 3: the two approval evidence items, gathered only when a scheme of the pack in force lists them —
+        // Week 3: the two approval evidence items, gathered only when a scheme of the pack in force lists them —
         // so a pack naming neither keeps its evidence map, fingerprints and row keys byte-identical.
         Set<String> listed = listedEvidence(payload);
         if (listed.contains("pricingAccepted")) {
@@ -1034,7 +1034,7 @@ public class AutoDecisionService {
     }
 
     /**
-     * BDB H.5: whether the kill switch (AUTO_DECISION_CONTROL — the ONE suspension register; it absorbed
+     * H.5: whether the kill switch (AUTO_DECISION_CONTROL — the ONE suspension register; it absorbed
      * AUTO_DECISION_SUSPENSION) covers this pack / scheme. Unreadable = SUSPENDED (fail closed): nothing is decided
      * without knowing.
      */
@@ -1049,7 +1049,7 @@ public class AutoDecisionService {
         return o == null ? null : String.valueOf(o);
     }
 
-    // ================================================================ BDB week 3: approvals
+    // ================================================================ week 3: approvals
 
     /** Every evidence item any scheme of the payload lists. */
     /**

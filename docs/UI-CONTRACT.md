@@ -155,7 +155,7 @@ Evidence references are `File.tsx:line` from the four page audits, the backend-s
 
 **3.7 AI off-switch.** Every AI control checks `useAiCapability(key)` and hides, or renders disabled with "AI capability <key> is switched off — see AI Governance", when the capability is off. This covers Covenants intelligence (`covenant-intel`), Doc-intel, Commentary, the Copilot links on RoleDashboard (95, 381) and QuickLinks. Capability keys come from `CAPABILITY_CONTROLS` in `screens.ts` (keys of AiCapability.java: doc-intel, collateral-intel, rag-overlay, macro-impact, pricing-optimiser, pricing-exception, commentary, covenant-intel, cpt, group-suggest, copilot, model-scoring, financial-extraction, monte-carlo-projection, cad-doc-ai); each unit names its key explicitly (critic 19). Annexures' draft is client-gated on `commentary` only with the comment "client-side only — server does not enforce" (backend follow-up: an ANNEXURE capability). When `financial-extraction` or `model-scoring` is off, the module shows its built-in fallback and keeps the adopt / confirm gates. **`canOpen` / `NavLink` hide only a WHOLLY-AI screen** (Credit Intel) when its capability is off, plus screens outside the role scope (critic 18): Risk Lab, Pricing Lab, Document Intelligence, CPT and Proposal Commentary host human gates and figures of record, so they and every link to them stay reachable with only their AI controls disabled. Approving a toggle on AI Governance calls `ctx.refreshAi()`, so the claim "live immediately" (Governance.tsx:59) becomes true; saving on LLM Configuration does the same for the provider (`ctx.refreshLlm()`, also signalled by `llm.saveConfig` itself). **The Credit Intel launcher follows the same gate as its nav entry** (foundation): the dock and its FAB are mounted only while `canOpen("copilot")`, so switching `copilot` off removes them from every screen; and the launcher and dock header wear the AI colour only while `providerIsLive(ctx.llmProvider)` — on provider `none` they are neutral, like the PageHeader AI lane chip.
 
-**3.8 Automated decisions.** An outcome of the automated decision lane (BDB H.2 / H.3) and an indicative quote of it (H.7) are DETERMINISTIC · POLICY: a dual-signed AUTO_DECISION_POLICY evaluated by a fixed rule set, with no model. They carry `DeterministicBadge "DETERMINISTIC · POLICY <code> v<n>"` beside both signers (`authorisedBy`), never an AI badge or an AI tint, and never a HumanBadge on the outcome itself (no person decided it). The people's acts on an automated outcome — the override (a person with the authority the deal routes to now, never the RM of record or a signer of the policy, an approval only before CAD opens), the appeal of a decline by its RM, the release of the held applicant notice — are `GateButton`s inside the *Automated decline · people's review* / *Automated approval · people's review* card, each showing the server's `…/auto/gates` reason before the click, under a `HumanBadge "HUMAN GATE"`. An indicative quote is labelled **"Indicative — not a decision"** wherever its outcome is shown, its evidence items read **To be evidenced** (never a tick), and its print page is the server's escaped, CSP-first page opened through `printing.openHtmlWindow`. A rate on the monitoring screen states its numerator and denominator, or **Not stated**; a REFER a control produced (the kill switch, a retired reason code) is counted apart, and a REFER the lane's own check before an approval produced is broken out beside the refers.
+**3.8 Automated decisions.** An outcome of the automated decision lane (H.2 / H.3) and an indicative quote of it (H.7) are DETERMINISTIC · POLICY: a dual-signed AUTO_DECISION_POLICY evaluated by a fixed rule set, with no model. They carry `DeterministicBadge "DETERMINISTIC · POLICY <code> v<n>"` beside both signers (`authorisedBy`), never an AI badge or an AI tint, and never a HumanBadge on the outcome itself (no person decided it). The people's acts on an automated outcome — the override (a person with the authority the deal routes to now, never the RM of record or a signer of the policy, an approval only before CAD opens), the appeal of a decline by its RM, the release of the held applicant notice — are `GateButton`s inside the *Automated decline · people's review* / *Automated approval · people's review* card, each showing the server's `…/auto/gates` reason before the click, under a `HumanBadge "HUMAN GATE"`. An indicative quote is labelled **"Indicative — not a decision"** wherever its outcome is shown, its evidence items read **To be evidenced** (never a tick), and its print page is the server's escaped, CSP-first page opened through `printing.openHtmlWindow`. A rate on the monitoring screen states its numerator and denominator, or **Not stated**; a REFER a control produced (the kill switch, a retired reason code) is counted apart, and a REFER the lane's own check before an approval produced is broken out beside the refers.
 
 ---
 
@@ -302,6 +302,7 @@ Three pages crash on a failed fetch (Cad:104-106, Perfection:114-116, Execution:
   - Materiality, thresholds and hurdles are server policy. Never compute override materiality client-side; when the server answers 400 "requires a reason", reopen the dialog with the reason required. A "material miss" flag needs the threshold from the pack / API; without it show actual vs projected and no flag — never a UI constant.
   - Aggregates are quoted verbatim, with `fmt.money` only when the API states the currency. A mixed-currency set gets `Notice warn` "Mixed-currency total — not quoted; see holdings below" and per-row currencies — never a browser re-sum (Collateral 360, CPT `exposureByCurrency` as KeyValue per currency).
   - A check computed in the browser never looks like a server status: label it as such ("RECONCILES · CHECKED IN BROWSER" / "LEVELS DISAGREE · DO NOT QUOTE") and never wear `Unchanged` or OF RECORD.
+- 8.7 **Charts** (U5 lane e): a chart's values are the API's, in the API's order; a null value reads "Not stated" and draws no mark; a chart never draws a value its mark cannot show (a negative value is never a bar — the widget is shown as its table); one unit per scale, stated once; only `Progress` / `Sparkline`, never a chart library.
 
 ---
 
@@ -342,8 +343,12 @@ Three pages crash on a failed fetch (Cad:104-106, Perfection:114-116, Execution:
 
 ## 10A. Language and right to left
 
-Theme O (`docs/ARABIC-RTL.md`). The default language is the shipped UI byte for byte: every rule below acts only when
-the shown language is a non-default one, and the bidi rules only when it is right to left.
+Theme O (`docs/ARABIC-RTL.md`). Two things are kept apart: the SHIPPED language (`en`, the code's own text, fixed in
+code) and the governed DEFAULT (the `LANGUAGE` record with `default: true`, moved only by the maker-checker
+default-language switch). The shipped language is the shipped UI byte for byte, whatever the default is: every rule
+below acts only when the shown language is not the shipped one, and the bidi rules only when it is right to left. The
+default decides only what a person with no preference is shown; with `en` as the default the UI is the shipped UI
+byte for byte.
 
 - 10A.1 **Words.** Every label point already passes its text through `term()`; `term()` is NOMENCLATURE first, then
   an EXACT whole-text lookup in the governed `UI_TRANSLATION` catalogue (the renamed text, then the shipped one), else
@@ -354,12 +359,12 @@ the shown language is a non-default one, and the bidi rules only when it is righ
   logical properties (`margin-inline-start`, `inset-inline-end`, `text-align: start`, …) in `studio.css`,
   `case-frame.css` and the shell and primitive rules of `styles.css`; a physical left / right (a sided property or value,
   a four-value shorthand whose right and left differ, a `to left` / `to right` gradient in a mask or background) needs
-  an `/* rtl-ok: <why> */` marker or a baseline entry, and `npm run rtl:selftest` / `scripts/rtl-css-check.mjs` fails a
-  new one.
+  an `/* rtl-ok: <why> */` marker on its line, and `npm run rtl:selftest` / `scripts/rtl-css-check.mjs` fails one
+  without (every sheet is strict; a baseline entry exempts nothing, §10A.8).
 - 10A.3 **Glyphs.** A direction glyph — the crumb `›`, the GovFlow / GovSplit arrows, a `→` link's arrow — takes the
   ONE class `dir-glyph`, mirrored under `[dir="rtl"]`, ONLY while the shown language is right to left, and only through
   `dirGlyph(cls)` (a `className`) or `<Fwd />` (a `→` link's arrow) from `ui.tsx` (inside `ui.tsx` a primitive's own
-  markup may write it behind `isRtl()`, as GovSplit's arrow does). In the default language the shipped
+  markup may write it behind `isRtl()`, as GovSplit's arrow does). Outside right to left the shipped
   markup is unchanged (the bare `→`, the plain class), so a screen never writes `dir-glyph` literally;
   `npm run i18n:selftest` fails a source file outside `ui.tsx` that does. A figure, logo, chart or status icon never
   takes it.
@@ -371,13 +376,41 @@ the shown language is a non-default one, and the bidi rules only when it is righ
   dates Gregorian (owner question 2).
 - 10A.5 **Type.** `:lang(ar)` clears letter-spacing and `text-transform` (Arabic is joined and has no case); an element
   marked `lang="en"` inside keeps its styling. The Arabic face is the bundled IBM Plex Sans Arabic, listed with its
-  sha256 in `src/assets/fonts/fonts-manifest.json` (`airgap_check.py` FONTS); never a font CDN.
+  sha256 in `src/assets/fonts/fonts-manifest.json` (`airgap_check.py` FONTS); never a font CDN. The Devanagari face
+  (IBM Plex Sans Devanagari) is bundled the same way and applies to elements marked `lang="hi"` (a Hindi document
+  column, and Hindi's own name in the account menu's language list), DM Sans first; screen bidi is unchanged. A
+  document preview (`DocumentFrame`, a srcdoc iframe) carries a copy of the bundled face of each script its document
+  marks (`lang="ar"` / `lang="hi"`); any other preview's frame is unchanged.
 - 10A.6 **Exports.** Under right to left a table's print page is `<html lang dir="rtl">` with each figure cell's value in
   `<bdi dir="ltr">` and each text cell `dir="auto"` (as on screen), its `.xlsx` sheets carry `rightToLeft="1"` and its
-  CSV starts with a UTF-8 BOM; in the default language all three are unchanged.
+  CSV starts with a UTF-8 BOM; outside right to left all three are unchanged.
 - 10A.7 **The choice.** The account menu lists the active languages by `nativeLabel` (`aria-pressed`, through
   `useAction`) and says "Illustrative translation" while the catalogue is illustrative. The choice is the person's own
   preference (`/config/api/preferences/me`), read at sign-in; no screen is added for it.
+- 10A.8 **Every sheet is strict (week 4).** `scripts/rtl-css-check.mjs` reads every `*.css` under `src` by walking the
+  folder, so a new sheet is strict the day it lands, and `rtl-css-baseline.json` is empty: a sheet listed there is
+  still strict, and the check fails, naming the sheet, while the baseline lists any entry. A deliberate physical side
+  (an edge fade, a scroll shadow) carries `/* rtl-ok: <why> */` and sits beside its `[dir="rtl"]` mirror, also marked.
+  `e2e/rtl_ltr_parity.mjs` shows left to right byte-identical to the cut and right to left the mirror.
+- 10A.9 **The default language is governed (week 4).** The shipped language is `en`, the code's own text
+  (`SHIPPED_LANGUAGE`, `isShipped()` in `i18n-rules.ts`): never translated and never looked up. The DEFAULT is the
+  `LANGUAGE` record marked default, and it moves only through the default-language switch on Master Data › LANGUAGE
+  (`pages/language-default-switch.tsx`). The panel shows the current default and each language's coverage; the request
+  form needs a reason; the pending switch has approve / reject `GateButton`s that show the segregation-of-duties reason
+  before the click; the history is a `DataTable`. After an approval the panel reloads the catalogue
+  (`loadI18n(true)`).
+- 10A.10 **Bilingual documents (week 4).** `pages/DocGen.tsx` shows a bilingual document's languages (the LANGUAGE
+  `label`s) and its `languageNote` as a Notice. Each clause's second-language title and text sit in `lang dir`
+  elements. Under English, an editor for the second language (`lang="ar" dir="rtl"`, its own `Field`s) and a
+  `StatusChip` "<Language> text to review" mark a stale or missing counterpart. Word / Excel are disabled `GateButton`s
+  with the reason "Bilingual documents print to PDF only". The confirm `GateButton` names the incomplete clauses before
+  the click, from the document's own `texts`. `GovFlow lane="det"` is unchanged: the second language is template text,
+  never AI. An English-only document renders as before.
+- 10A.11 **Catalogue namespaces (week 4).** A screen's texts reach Arabic only through a NEW `UI_TRANSLATION`
+  namespace (week 4: `ar:workspace`, `ar:case`, `ar:docgen`; U2: `ar:committee`). It holds only texts that reach a
+  `term()` label point and no text another namespace holds. Each namespace is a pinned group in
+  `scripts/i18n-pinned-labels.json` (`npm run i18n:selftest` reads the groups from the file's keys). Badges and status
+  chips stay English.
 
 ---
 

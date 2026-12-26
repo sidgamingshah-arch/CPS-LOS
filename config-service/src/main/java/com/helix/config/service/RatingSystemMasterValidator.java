@@ -56,6 +56,7 @@ public class RatingSystemMasterValidator {
             case "INTERNAL_RATING_FIELD_MAP" -> fieldMap(recordKey, p);
             case "ACCOUNT_CONDUCT_METRIC" -> metric(recordKey, p);
             case "EWS_TRIGGER" -> ewsTrigger(recordKey, p);
+            case "INDUSTRY_OUTLOOK" -> ExternalIntelligenceRules.industryOutlook(recordKey, p, masters);
             default -> { }
         }
     }
@@ -180,6 +181,7 @@ public class RatingSystemMasterValidator {
     }
 
     private void ewsTrigger(String key, Map<String, Object> p) {
+        ExternalIntelligenceRules.check(key, p, masters);
         String metric = text(p.get("conductMetric"));
         if (metric == null) return;
         MasterRecord m;

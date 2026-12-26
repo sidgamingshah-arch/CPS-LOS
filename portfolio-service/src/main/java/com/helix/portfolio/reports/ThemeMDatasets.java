@@ -29,7 +29,7 @@ final class ThemeMDatasets {
      * exposure-norm escalation, a CAD deviation, an eligibility override, a screening disposition, a quota override,
      * a fail-closed RBAC refusal, a withheld model answer, a refused egress; and the automated decision lane's controls
      * — an override or appeal of an automated decline and its routing, the release of a held applicant notice, the kill
-     * switch pulled / resumed, a QA flag and a drift alert, BDB H.4 / H.5). Declared here as the dataset's definition,
+     * switch pulled / resumed, a QA flag and a drift alert, H.4 / H.5). Declared here as the dataset's definition,
      * read through each owner's {@code GET /api/audit/by-type?eventType=} (that type's own events and their total).
      */
     static final Map<String, List<String>> COMPLIANCE_EVENTS = complianceEvents();
@@ -41,11 +41,11 @@ final class ThemeMDatasets {
         Map<String, List<String>> m = new LinkedHashMap<>();
         m.put("decision", List.of("EXPOSURE_NORM_ESCALATED", "CAD_DEVIATION_RAISED", "CAD_DEVIATION_APPROVED",
                 "CAD_DEVIATION_REJECTED", "RBAC_POSTURE_DENY", "AI_SAFETY_FLAGGED", "LLM_EGRESS_REFUSED",
-                // BDB H.4: a person's reversal of an automated decline, and the held applicant notice
+                // H.4: a person's reversal of an automated decline, and the held applicant notice
                 "AUTO_DECISION_OVERRIDE_REQUESTED", "AUTO_DECISION_OVERRIDE_ROUTED", "AUTO_DECISION_OVERRIDDEN",
                 "AUTO_DECISION_APPEALED", "REFERRED_ON_APPEAL", "AUTO_DECISION_REVERSAL_ROUTE_FAILED",
                 "APPLICANT_NOTICE_RELEASED",
-                // BDB H.5: the kill switch, the QA flag and the drift alert
+                // H.5: the kill switch, the QA flag and the drift alert
                 "AUTO_DECISION_KILL_SWITCH_PULLED", "AUTO_DECISION_RESUME_REQUESTED", "AUTO_DECISION_RESUMED",
                 "AUTO_DECISION_RESUME_REJECTED", "AUTO_DECISION_QA_FLAGGED", "AUTO_DECISION_DRIFT_ALERT"));
         m.put("origination", List.of("ELIGIBILITY_OVERRIDDEN", "RBAC_POSTURE_DENY", "AI_SAFETY_FLAGGED",
@@ -60,69 +60,21 @@ final class ThemeMDatasets {
 
         specs.put("PIPELINE", DatasetSpec.scoped("PIPELINE", "Origination pipeline (applications by stage)",
                 List.of("origination GET /api/applications"), byDeal,
-                List.of(
-                        FieldSpec.dim("applicationReference", FieldSpec.Type.STRING),
-                        FieldSpec.dim("counterpartyRef", FieldSpec.Type.STRING),
-                        FieldSpec.dim("counterpartyName", FieldSpec.Type.STRING),
-                        FieldSpec.dim("jurisdiction", FieldSpec.Type.STRING),
-                        FieldSpec.dim("segment", FieldSpec.Type.STRING),
-                        FieldSpec.dim("sector", FieldSpec.Type.STRING),
-                        FieldSpec.dim("facilityType", FieldSpec.Type.STRING),
-                        FieldSpec.dim("scheme", FieldSpec.Type.STRING),
-                        FieldSpec.dim("sourceChannel", FieldSpec.Type.STRING),
-                        FieldSpec.dim("status", FieldSpec.Type.STRING),
-                        FieldSpec.dim("currency", FieldSpec.Type.STRING),
-                        FieldSpec.dim("secured", FieldSpec.Type.STRING),
-                        FieldSpec.dim("spreadConfirmed", FieldSpec.Type.STRING),
-                        FieldSpec.dim("createdMonth", FieldSpec.Type.STRING),
-                        FieldSpec.dimAndMetric("tenorMonths", FieldSpec.Type.INT),
-                        FieldSpec.metric("ageDays", FieldSpec.Type.INT),
-                        FieldSpec.money("requestedAmount", "currency")),
+                pipelineFields(),
                 ctx -> {
                     List<Map<String, Object>> out = new ArrayList<>();
                     for (Map<String, Object> a : src.list("PIPELINE", "origination", "/api/applications")) {
-                        Map<String, Object> r = new LinkedHashMap<>();
-                        r.put("applicationReference", text(a.get("reference")));
-                        r.put("counterpartyRef", text(a.get("counterpartyRef")));
-                        r.put("counterpartyName", text(a.get("counterpartyName")));
-                        r.put("jurisdiction", text(a.get("jurisdiction")));
-                        r.put("segment", text(a.get("segment")));
-                        r.put("sector", text(a.get("sector")));
-                        r.put("facilityType", text(a.get("facilityType")));
-                        r.put("scheme", text(a.get("scheme")));
-                        // Theme I: the channel the application came through (null on a legacy row: Not stated).
-                        r.put("sourceChannel", a.get("sourceChannel") == null || String.valueOf(a.get("sourceChannel")).isBlank()
-                                ? "Not stated" : text(a.get("sourceChannel")));
-                        r.put("status", text(a.get("status")));
-                        r.put("currency", text(a.get("currency")));
-                        r.put("secured", yesNo(a.get("secured")));
-                        r.put("spreadConfirmed", yesNo(a.get("spreadConfirmed")));
-                        r.put("createdMonth", month(a.get("createdAt")));
-                        r.put("tenorMonths", integer(a.get("tenorMonths")));
-                        r.put("ageDays", daysSince(a.get("createdAt")));
-                        r.put("requestedAmount", number(a.get("requestedAmount")));
-                        out.add(r);
+                        out.add(pipelineRow(a));
                     }
                     return out;
                 }));
+        // U2a: the pipeline rolled up by org unit (PIPELINE's rows plus the org dimensions, PIPELINE's scope rule).
+        specs.put(OrgRollupDatasets.PIPELINE_BY_ORG, OrgRollupDatasets.pipelineByOrg(src, byDeal));
 
         specs.put("TASKS_SLA", DatasetSpec.scoped("TASKS_SLA", "Tasks and SLA state (workflow work items)",
                 List.of("workflow GET /api/report-sources/tasks"),
                 new ScopeRule(List.of("subjectRef"), List.of(), List.of("assignee")),
-                List.of(
-                        FieldSpec.dim("taskRef", FieldSpec.Type.STRING),
-                        FieldSpec.dim("subjectType", FieldSpec.Type.STRING),
-                        FieldSpec.dim("subjectRef", FieldSpec.Type.STRING),
-                        FieldSpec.dim("taskType", FieldSpec.Type.STRING),
-                        FieldSpec.dim("queueKey", FieldSpec.Type.STRING),
-                        FieldSpec.dim("assignee", FieldSpec.Type.STRING),
-                        FieldSpec.dim("status", FieldSpec.Type.STRING),
-                        FieldSpec.dim("slaState", FieldSpec.Type.STRING),
-                        FieldSpec.dim("slaBreached", FieldSpec.Type.STRING),
-                        FieldSpec.dim("createdDay", FieldSpec.Type.STRING),
-                        FieldSpec.dimAndMetric("priority", FieldSpec.Type.INT),
-                        FieldSpec.metric("slaHours", FieldSpec.Type.INT),
-                        FieldSpec.metric("ageHours", FieldSpec.Type.INT)),
+                taskFields(),
                 ctx -> {
                     List<Map<String, Object>> out = new ArrayList<>();
                     for (Map<String, Object> t : src.list("TASKS_SLA", "workflow", "/api/report-sources/tasks")) {
@@ -130,6 +82,9 @@ final class ThemeMDatasets {
                     }
                     return out;
                 }));
+        // U2a: task TAT by org unit (TASKS_SLA's rows plus the org dimensions, TASKS_SLA's scope rule).
+        specs.put(OrgRollupDatasets.TASKS_BY_ORG, OrgRollupDatasets.tasksByOrg(src,
+                new ScopeRule(List.of("subjectRef"), List.of(), List.of("assignee"))));
 
         specs.put("USERS_SLA", DatasetSpec.scoped("USERS_SLA", "Users against SLA (open and closed tasks per person)",
                 List.of("workflow GET /api/report-sources/tasks"),
@@ -264,61 +219,17 @@ final class ThemeMDatasets {
         specs.put("DECISIONS", DatasetSpec.scoped("DECISIONS", "Credit decisions (routing and outcome)",
                 List.of("decision GET /api/report-sources/decisions"),
                 new ScopeRule(List.of("applicationReference"), List.of(), List.of("routedBy", "decidedBy")),
-                List.of(
-                        FieldSpec.dim("applicationReference", FieldSpec.Type.STRING),
-                        FieldSpec.dim("counterpartyName", FieldSpec.Type.STRING),
-                        FieldSpec.dim("segment", FieldSpec.Type.STRING),
-                        FieldSpec.dim("finalGrade", FieldSpec.Type.STRING),
-                        FieldSpec.dim("requiredAuthority", FieldSpec.Type.STRING),
-                        FieldSpec.dim("committeeMode", FieldSpec.Type.STRING),
-                        FieldSpec.dim("status", FieldSpec.Type.STRING),
-                        FieldSpec.dim("outcome", FieldSpec.Type.STRING),
-                        FieldSpec.dim("decisionMode", FieldSpec.Type.STRING),
-                        FieldSpec.dim("reasonCodes", FieldSpec.Type.STRING),
-                        FieldSpec.dim("doaPack", FieldSpec.Type.STRING),
-                        FieldSpec.dim("routedBy", FieldSpec.Type.STRING),
-                        FieldSpec.dim("decidedBy", FieldSpec.Type.STRING),
-                        FieldSpec.dim("decidedMonth", FieldSpec.Type.STRING),
-                        FieldSpec.dim("currency", FieldSpec.Type.STRING),
-                        FieldSpec.money("amount", "currency"),
-                        // BDB H.4: an override / appeal is a NEW row naming the automated decline it supersedes; the
-                        // superseded decline is flagged (no longer binding), so a count can leave it out.
-                        FieldSpec.dim("decisionId", FieldSpec.Type.STRING),
-                        FieldSpec.dim("supersedesDecisionId", FieldSpec.Type.STRING),
-                        FieldSpec.dim("autoReversalId", FieldSpec.Type.STRING),
-                        FieldSpec.dim("superseded", FieldSpec.Type.STRING)),
+                decisionFields(),
                 ctx -> {
                     List<Map<String, Object>> out = new ArrayList<>();
                     for (Map<String, Object> d : src.list("DECISIONS", "decision", "/api/report-sources/decisions")) {
-                        Map<String, Object> r = new LinkedHashMap<>();
-                        r.put("applicationReference", text(d.get("applicationReference")));
-                        r.put("counterpartyName", text(d.get("counterpartyName")));
-                        r.put("segment", text(d.get("segment")));
-                        r.put("finalGrade", text(d.get("finalGrade")));
-                        r.put("requiredAuthority", text(d.get("requiredAuthority")));
-                        r.put("committeeMode", yesNo(d.get("committeeMode")));
-                        r.put("status", text(d.get("status")));
-                        r.put("outcome", text(d.get("outcome")));
-                        // A pre-mode row states no decisionMode; it reads LEGACY_SINGLE_SIGNATORY, as on every screen.
-                        r.put("decisionMode", d.get("decisionMode") == null ? "LEGACY_SINGLE_SIGNATORY"
-                                : text(d.get("decisionMode")));
-                        r.put("reasonCodes", joined(d.get("reasonCodes")));
-                        r.put("doaPack", d.get("doaPackCode") == null ? NOT_STATED
-                                : d.get("doaPackCode") + "@" + d.get("doaPackVersion"));
-                        r.put("routedBy", text(d.get("routedBy")));
-                        r.put("decidedBy", text(d.get("decidedBy")));
-                        r.put("decidedMonth", month(d.get("decidedAt")));
-                        r.put("currency", text(d.get("currency")));
-                        r.put("amount", number(d.get("amount")));
-                        r.put("decisionId", text(d.get("id")));
-                        r.put("supersedesDecisionId", d.get("supersedesDecisionId") == null ? "none"
-                                : text(d.get("supersedesDecisionId")));
-                        r.put("autoReversalId", d.get("autoReversalId") == null ? "none" : text(d.get("autoReversalId")));
-                        r.put("superseded", yesNo(d.get("superseded")));
-                        out.add(r);
+                        out.add(decisionRow(d));
                     }
                     return out;
                 }));
+        // U2a: the decisions rolled up by org unit (DECISIONS' rows plus the org dimensions, DECISIONS' scope rule).
+        specs.put(OrgRollupDatasets.DECISIONS_BY_ORG, OrgRollupDatasets.decisionsByOrg(src,
+                new ScopeRule(List.of("applicationReference"), List.of(), List.of("routedBy", "decidedBy"))));
 
         specs.put("COMPLIANCE_RULE_EVENTS", DatasetSpec.scoped("COMPLIANCE_RULE_EVENTS",
                 "Compliance-rule events (norm escalations, deviations, overrides, refusals)",
@@ -394,7 +305,7 @@ final class ThemeMDatasets {
                         FieldSpec.dim("pinsNotStated", FieldSpec.Type.STRING),
                         FieldSpec.dim("decisionRecorded", FieldSpec.Type.STRING),
                         FieldSpec.dim("decisionId", FieldSpec.Type.STRING),
-                        // BDB H.4, per row by its automated decision: NOT_APPLICABLE when the row recorded none (a
+                        // H.4, per row by its automated decision: NOT_APPLICABLE when the row recorded none (a
                         // REFER, a SHADOW), "none", or the statuses of the reversals recorded, oldest first.
                         FieldSpec.dim("overrides", FieldSpec.Type.STRING),
                         FieldSpec.dim("appeals", FieldSpec.Type.STRING),
@@ -449,7 +360,126 @@ final class ThemeMDatasets {
                 }));
     }
 
-    private static Map<String, Object> taskRow(Map<String, Object> t) {
+    // ------------------------------------------------------------------ the base rows (one row code, shared)
+
+    static List<FieldSpec> pipelineFields() {
+        return List.of(
+                FieldSpec.dim("applicationReference", FieldSpec.Type.STRING),
+                FieldSpec.dim("counterpartyRef", FieldSpec.Type.STRING),
+                FieldSpec.dim("counterpartyName", FieldSpec.Type.STRING),
+                FieldSpec.dim("jurisdiction", FieldSpec.Type.STRING),
+                FieldSpec.dim("segment", FieldSpec.Type.STRING),
+                FieldSpec.dim("sector", FieldSpec.Type.STRING),
+                FieldSpec.dim("facilityType", FieldSpec.Type.STRING),
+                FieldSpec.dim("scheme", FieldSpec.Type.STRING),
+                FieldSpec.dim("sourceChannel", FieldSpec.Type.STRING),
+                FieldSpec.dim("status", FieldSpec.Type.STRING),
+                FieldSpec.dim("currency", FieldSpec.Type.STRING),
+                FieldSpec.dim("secured", FieldSpec.Type.STRING),
+                FieldSpec.dim("spreadConfirmed", FieldSpec.Type.STRING),
+                FieldSpec.dim("createdMonth", FieldSpec.Type.STRING),
+                FieldSpec.dimAndMetric("tenorMonths", FieldSpec.Type.INT),
+                FieldSpec.metric("ageDays", FieldSpec.Type.INT),
+                FieldSpec.money("requestedAmount", "currency"));
+    }
+
+    static Map<String, Object> pipelineRow(Map<String, Object> a) {
+        Map<String, Object> r = new LinkedHashMap<>();
+        r.put("applicationReference", text(a.get("reference")));
+        r.put("counterpartyRef", text(a.get("counterpartyRef")));
+        r.put("counterpartyName", text(a.get("counterpartyName")));
+        r.put("jurisdiction", text(a.get("jurisdiction")));
+        r.put("segment", text(a.get("segment")));
+        r.put("sector", text(a.get("sector")));
+        r.put("facilityType", text(a.get("facilityType")));
+        r.put("scheme", text(a.get("scheme")));
+        // Theme I: the channel the application came through (null on a legacy row: Not stated).
+        r.put("sourceChannel", a.get("sourceChannel") == null || String.valueOf(a.get("sourceChannel")).isBlank()
+                ? "Not stated" : text(a.get("sourceChannel")));
+        r.put("status", text(a.get("status")));
+        r.put("currency", text(a.get("currency")));
+        r.put("secured", yesNo(a.get("secured")));
+        r.put("spreadConfirmed", yesNo(a.get("spreadConfirmed")));
+        r.put("createdMonth", month(a.get("createdAt")));
+        r.put("tenorMonths", integer(a.get("tenorMonths")));
+        r.put("ageDays", daysSince(a.get("createdAt")));
+        r.put("requestedAmount", number(a.get("requestedAmount")));
+        return r;
+    }
+
+    static List<FieldSpec> decisionFields() {
+        return List.of(
+                FieldSpec.dim("applicationReference", FieldSpec.Type.STRING),
+                FieldSpec.dim("counterpartyName", FieldSpec.Type.STRING),
+                FieldSpec.dim("segment", FieldSpec.Type.STRING),
+                FieldSpec.dim("finalGrade", FieldSpec.Type.STRING),
+                FieldSpec.dim("requiredAuthority", FieldSpec.Type.STRING),
+                FieldSpec.dim("committeeMode", FieldSpec.Type.STRING),
+                FieldSpec.dim("status", FieldSpec.Type.STRING),
+                FieldSpec.dim("outcome", FieldSpec.Type.STRING),
+                FieldSpec.dim("decisionMode", FieldSpec.Type.STRING),
+                FieldSpec.dim("reasonCodes", FieldSpec.Type.STRING),
+                FieldSpec.dim("doaPack", FieldSpec.Type.STRING),
+                FieldSpec.dim("routedBy", FieldSpec.Type.STRING),
+                FieldSpec.dim("decidedBy", FieldSpec.Type.STRING),
+                FieldSpec.dim("decidedMonth", FieldSpec.Type.STRING),
+                FieldSpec.dim("currency", FieldSpec.Type.STRING),
+                FieldSpec.money("amount", "currency"),
+                // H.4: an override / appeal is a NEW row naming the automated decline it supersedes; the
+                // superseded decline is flagged (no longer binding), so a count can leave it out.
+                FieldSpec.dim("decisionId", FieldSpec.Type.STRING),
+                FieldSpec.dim("supersedesDecisionId", FieldSpec.Type.STRING),
+                FieldSpec.dim("autoReversalId", FieldSpec.Type.STRING),
+                FieldSpec.dim("superseded", FieldSpec.Type.STRING));
+    }
+
+    static Map<String, Object> decisionRow(Map<String, Object> d) {
+        Map<String, Object> r = new LinkedHashMap<>();
+        r.put("applicationReference", text(d.get("applicationReference")));
+        r.put("counterpartyName", text(d.get("counterpartyName")));
+        r.put("segment", text(d.get("segment")));
+        r.put("finalGrade", text(d.get("finalGrade")));
+        r.put("requiredAuthority", text(d.get("requiredAuthority")));
+        r.put("committeeMode", yesNo(d.get("committeeMode")));
+        r.put("status", text(d.get("status")));
+        r.put("outcome", text(d.get("outcome")));
+        // A pre-mode row states no decisionMode; it reads LEGACY_SINGLE_SIGNATORY, as on every screen.
+        r.put("decisionMode", d.get("decisionMode") == null ? "LEGACY_SINGLE_SIGNATORY"
+                : text(d.get("decisionMode")));
+        r.put("reasonCodes", joined(d.get("reasonCodes")));
+        r.put("doaPack", d.get("doaPackCode") == null ? NOT_STATED
+                : d.get("doaPackCode") + "@" + d.get("doaPackVersion"));
+        r.put("routedBy", text(d.get("routedBy")));
+        r.put("decidedBy", text(d.get("decidedBy")));
+        r.put("decidedMonth", month(d.get("decidedAt")));
+        r.put("currency", text(d.get("currency")));
+        r.put("amount", number(d.get("amount")));
+        r.put("decisionId", text(d.get("id")));
+        r.put("supersedesDecisionId", d.get("supersedesDecisionId") == null ? "none"
+                : text(d.get("supersedesDecisionId")));
+        r.put("autoReversalId", d.get("autoReversalId") == null ? "none" : text(d.get("autoReversalId")));
+        r.put("superseded", yesNo(d.get("superseded")));
+        return r;
+    }
+
+    static List<FieldSpec> taskFields() {
+        return List.of(
+                FieldSpec.dim("taskRef", FieldSpec.Type.STRING),
+                FieldSpec.dim("subjectType", FieldSpec.Type.STRING),
+                FieldSpec.dim("subjectRef", FieldSpec.Type.STRING),
+                FieldSpec.dim("taskType", FieldSpec.Type.STRING),
+                FieldSpec.dim("queueKey", FieldSpec.Type.STRING),
+                FieldSpec.dim("assignee", FieldSpec.Type.STRING),
+                FieldSpec.dim("status", FieldSpec.Type.STRING),
+                FieldSpec.dim("slaState", FieldSpec.Type.STRING),
+                FieldSpec.dim("slaBreached", FieldSpec.Type.STRING),
+                FieldSpec.dim("createdDay", FieldSpec.Type.STRING),
+                FieldSpec.dimAndMetric("priority", FieldSpec.Type.INT),
+                FieldSpec.metric("slaHours", FieldSpec.Type.INT),
+                FieldSpec.metric("ageHours", FieldSpec.Type.INT));
+    }
+
+    static Map<String, Object> taskRow(Map<String, Object> t) {
         Map<String, Object> r = new LinkedHashMap<>();
         r.put("taskRef", text(t.get("taskRef")));
         r.put("subjectType", text(t.get("subjectType")));
@@ -471,7 +501,7 @@ final class ThemeMDatasets {
     }
 
     /**
-     * BDB H.4: one kind of reversal of the row's automated decision, quoted from the owner's rows. {@code <kind>s} is
+     * H.4: one kind of reversal of the row's automated decision, quoted from the owner's rows. {@code <kind>s} is
      * NOT_APPLICABLE (the row recorded no automated decision), "none", or the statuses oldest first; the count is every
      * reversal recorded except ROUTE_FAILED (its route was refused, so the decline stands), null when not applicable;
      * the routed decision and request day are the latest counted reversal's.

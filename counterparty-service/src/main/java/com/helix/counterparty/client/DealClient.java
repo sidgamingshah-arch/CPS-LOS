@@ -45,8 +45,45 @@ public class DealClient {
     /**
      * @param available false when origination-service could not be read (NOT "the obligor has no
      *                  deals" — that is {@code available=true} with an empty list)
+     * @param reason    when not available, the upstream's own reason ({@code UpstreamErrors.reason}); else null
      */
-    public record Book(boolean available, List<DealView> deals) {
+    public record Book(boolean available, List<DealView> deals, String reason) {
+        public Book(boolean available, List<DealView> deals) {
+            this(available, deals, null);
+        }
+    }
+
+    /** Theme P (week 4): one participant of a deal's specialised structure (origination's {@code DealParticipant}). */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record Participant(Long id, String applicationReference, String role, String name, String externalRef) {
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    record StructureBody(List<Participant> participants) {
+    }
+
+    /**
+     * A deal's structure participants. {@code available} false (with the upstream's reason) when origination-service
+     * could not be read — never "no participants"; a deal with no structure set (origination's 404) is available with
+     * an empty list.
+     */
+    public record Structure(boolean available, List<Participant> participants, String reason) {
+    }
+
+    /** Theme P (week 4): {@code GET /api/applications/{ref}/structure}, read-only. */
+    public Structure structure(String applicationRef) {
+        try {
+            StructureBody b = client.get().uri("/api/applications/{ref}/structure", applicationRef)
+                    .retrieve().body(StructureBody.class);
+            return new Structure(true, b == null || b.participants() == null ? List.of() : List.copyOf(b.participants()), null);
+        } catch (org.springframework.web.client.RestClientResponseException e) {
+            if (e.getStatusCode().value() == 404) return new Structure(true, List.of(), null);
+            log.warn("origination-service structure of {} unreadable ({})", applicationRef, e.getMessage());
+            return new Structure(false, List.of(), com.helix.common.web.UpstreamErrors.reason("origination-service", e));
+        } catch (RuntimeException e) {
+            log.warn("origination-service structure of {} unreadable ({})", applicationRef, e.getMessage());
+            return new Structure(false, List.of(), com.helix.common.web.UpstreamErrors.reason("origination-service", e));
+        }
     }
 
     public Book forCounterparty(String counterpartyRef) {
@@ -62,7 +99,7 @@ public class DealClient {
             log.warn("origination-service deal book unavailable for {} ({}) — segment reclassification "
                     + "approval will be refused rather than leaving deals unflagged",
                     counterpartyRef, e.getMessage());
-            return new Book(false, List.of());
+            return new Book(false, List.of(), com.helix.common.web.UpstreamErrors.reason("origination-service", e));
         }
     }
 }
