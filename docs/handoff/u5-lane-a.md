@@ -603,4 +603,4 @@ host without it prints NOT RUN, so a regression host without it does not prove t
 (outside this round's files) does not yet name `--upstream-keepalive`; the CLAUDE.md front bullet does. (4) §8 Q1–Q3
 stay with the owner. Nothing under `modules/` was touched.
 
-Tip: see the commit that adds this section (`git log -1 -- docs/handoff/u5-lane-a.md`).
+Tip of the round's work: `55be6a9c` (this line's own commit records it and changes nothing else).
