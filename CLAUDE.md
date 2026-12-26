@@ -672,6 +672,16 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   reads NOT_CHECKED, never clean. The stored bytes never change: `/watermarked` is a copy carrying the original's sha256.
   Text for any service goes through helix-common `DocumentText` (PDFBox now sits on helix-common; origination's
   `TextExtractionService` delegates its PDF / text branches to it and keeps OCR). `e2e_document_integrity`.
+  - **Images** (U5 lane f). JPEG / PNG files are read by helix-common `ImageForensics`, which is chosen by the bytes' magic and never by the declared type. Bytes that also carry `%PDF-` in their first 1024 bytes, and any image file declared a PDF by name or content type (`DocumentText.isPdf`, the test that sends bytes to PDFBox, which loads a declared PDF with no header), are read by `PdfForensics` too. Its findings, one non-blocking `IMG_EMBEDDED_PDF` WARN and `checks.tamper.pdf {coverage}` are added only when it finds PDF structure: an object its parser matches, or a `%PDF-` / `%FDF-` header anywhere in the bytes. So a plain image named `.pdf` adds nothing. The indicators:
+    - editor software from EXIF Software, XMP CreatorTool or history agents, PNG text, or a Photoshop APP13 block: INFO (a listed editor counts only as a whole word, and a version may follow);
+    - modification more than 24 h after capture: WARN;
+    - modification before capture: WARN beyond 60 s for a JPEG; beyond the 24 h zone tolerance for a PNG and for a JPEG pair of one zoned and one zone-less date (`dateZones: MIXED`);
+    - data after the image end: WARN unless the file itself declares it (an MPF index reaching the end of the file, an XMP container whose lengths sum to it, a motion photo's `MicroVideoOffset` equal to it, or a Samsung SEF trailer whose blocks tile it exactly, alone or after the MPF / container items) or it is at most 4096 bytes of padding; the declarer is labelled `trailerDeclaredBy`, and the finding states only the trailing bytes' length and first 8 bytes in hex, never their content;
+    - PNG CRC and chunk-order anomalies: WARN;
+    - a declared-vs-detected type note: INFO;
+    - two INFO notes: standard (IJG) quantisation tables on an image whose EXIF Make / Model names a device, and an EXIF thumbnail whose aspect differs from the image's.
+
+    Compressed PNG text is inflated at most 64 KB per chunk and 262 144 bytes per file (`inflatedBytes`). The tamper map is capped at 1400 characters as stored, `pdf` included: summary keys are dropped and `summaryTruncated` is set. A structure the walk cannot follow is one INFO `IMG_STRUCTURE_UNREADABLE` (coverage INCOMPLETE): never clean, never a tamper finding, and it states no absence. No image finding blocks or quarantines. GPS / owner / serial / author metadata is reported only as present; a personal PNG keyword counts as present even when its compressed body does not inflate. XMP is scanned as text, never parsed as XML. `e2e_image_forensics`.
 - **OCR languages are governed, and a UDIN leaves only to an approved relay** (U2 lane c). Tesseract gets `-l` only
   from an ACTIVE `OCR_LANGUAGES/DEFAULT` (helix-common `OcrLanguages`, a closed code table); the argument is built from
   the table's values, never the payload. The record is global: a jurisdiction is 400 at submit, bulk and approval
@@ -768,6 +778,11 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   origination (same counterparty, created after the action). Value-chain leads exist only when
   `valueChainLeads.enabled` is true (OFF as shipped) and need `value-chain-lead-approve` ≠ the proposer.
   `e2e_rm_opportunities`.
+  - **PROPENSITY** (U5 lane f). An optional `PROPENSITY` factor is absent as shipped. Its grammar is closed, it takes finite numbers only, and its weight counts in the 100. It combines governed shares of two components:
+    - repeat borrowing: the applications origination holds that were CREATED within `lookbackMonths` and are APPROVED / CONDITIONALLY_APPROVED / DISBURSED; an undated one is counted apart; signal min(1, n ÷ `fullAtApplications`);
+    - approach response: CONVERTED ÷ TAKEN actions acted within `lookbackMonths`, whoever acted (a DISMISSED is never an approach); NOT_STATED below `minApproaches`.
+
+    An unstated component contributes 0 and the rest are never renormalised. The factor is NOT_STATED only when no component is stated, and an origination outage leaves repeat borrowing NOT_STATED with the upstream's reason, never 0. Its extra reads run only while the factor is in force. It is never an opportunity type (`actionable: false`; an action of type PROPENSITY is 400). `e2e_rm_opportunities` §6b.
 - **An external data provider is called only through the hub, only when APPROVED, and only on an approved host** (D3,
   counterparty `extdata/`, docs/INTEGRATIONS.md §2d). Never add a direct provider call elsewhere. Two keys, each
   maker-checker: the `EXTERNAL_DATA_PROVIDER` record (`approved`, licence, coverage, quota, unit cost + currency,
