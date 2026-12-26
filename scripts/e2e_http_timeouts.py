@@ -9,8 +9,10 @@
      global response timeout set to 2 s: /workflow must 504 at ~2 s, /copilot (route metadata 300 s) must 200.
      Batch 3: /portfolio goes to the same stub. The three dashboard widget-run paths (a shared widget, a personal
      widget, the preview POST) ride portfolio-service-long and must 200. Batch 5: so do the three reads that resolve
-     the reader's scope (the list, GET shared/{key}, GET personal/{key}) and the PUT that shares the personal read's
-     path; the personal list and the lint POST stay on the default portfolio route and must 504 at ~2 s.
+     the reader's scope (the list, GET shared/{key}, GET personal/{key}), the PUT and DELETE that share the personal
+     read's path, and the three report doors that resolve the reader's scope and then read the dataset's owners (the
+     report run, the saved report run, the dataset rows read); the personal list, the two lint POSTs, the dataset
+     list and the scheduled-send log stay on the default portfolio route and must 504 at ~2 s.
 
 Usage: python3 scripts/e2e_http_timeouts.py   (after mvn -DskipTests package). Standard library only.
 """
@@ -78,6 +80,9 @@ class Slow(http.server.BaseHTTPRequestHandler):
         self.do_GET()
 
     def do_PUT(self):
+        self.do_POST()
+
+    def do_DELETE(self):
         self.do_POST()
 
     def do_GET(self):
@@ -170,15 +175,32 @@ def gateway():
         for path, method in (("/portfolio/api/dashboards", "GET"),
                              ("/portfolio/api/dashboards/shared/E2E_KEY", "GET"),
                              ("/portfolio/api/dashboards/personal/E2E_KEY", "GET"),
-                             ("/portfolio/api/dashboards/personal/E2E_KEY", "PUT")):
+                             ("/portfolio/api/dashboards/personal/E2E_KEY", "PUT"),
+                             ("/portfolio/api/dashboards/personal/E2E_KEY?version=1", "DELETE")):
             st, secs = get(path, method)
-            check(f"a dashboard read that resolves the reader's scope, or a write on its path ({method} {path}), "
-                  f"outlasts the global bound on portfolio-service-long", st == 200 and 3.5 < secs < 10,
-                  f"{st} in {secs:.2f} s")
+            check(f"a dashboard read that resolves the reader's scope, or a write on its path "
+                  f"({method} {path.split('?')[0]}), outlasts the global bound on portfolio-service-long",
+                  st == 200 and 3.5 < secs < 10, f"{st} in {secs:.2f} s")
         for path, method in (("/portfolio/api/dashboards/personal", "GET"),
                              ("/portfolio/api/dashboards/definitions/validate", "POST")):
             st, secs = get(path, method)
             check(f"a dashboard door that resolves no scope ({method} {path}) stays on the default portfolio route "
+                  f"(504 at ~2 s)", st == 504 and secs < 3.5, f"{st} in {secs:.2f} s")
+        # Batch 5: the report doors that resolve the reader's scope and then read the dataset's owners, each read
+        # strict (an own-unit reader of a four-read org roll-up is eight reads, 280 s; a saved report reads its
+        # definition first, 315 s), ride portfolio-service-long; the report doors that read no owner do not.
+        for path, method in (("/portfolio/api/reports/run", "POST"),
+                             ("/portfolio/api/reports/E2E_KEY/run", "GET"),
+                             ("/portfolio/api/reports/datasets/PIPELINE/rows", "GET")):
+            st, secs = get(path, method)
+            check(f"a report door that resolves the reader's scope and reads the dataset's owners ({method} {path}) "
+                  f"outlasts the global bound on portfolio-service-long", st == 200 and 3.5 < secs < 10,
+                  f"{st} in {secs:.2f} s")
+        for path, method in (("/portfolio/api/reports/datasets", "GET"),
+                             ("/portfolio/api/reports/definitions/validate", "POST"),
+                             ("/portfolio/api/reports/schedule-runs", "GET")):
+            st, secs = get(path, method)
+            check(f"a report door that reads no dataset owner ({method} {path}) stays on the default portfolio route "
                   f"(504 at ~2 s)", st == 504 and secs < 3.5, f"{st} in {secs:.2f} s")
     finally:
         proc.terminate()

@@ -1530,7 +1530,8 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   - **Adding an outbound metrics path:** add it to `airgap_check.py`.
 - **Report datasets read owners, within the reader's scope, in one currency** (Theme M, portfolio `reports/`).
   - A governed dataset is a `DatasetSpec.scoped(...)` whose reader quotes an owner's API through `ReportSourceClient`
-    (as `system.report-reader`; an outage is 502, never zero rows) — never another service's tables.
+    (as `system.report-reader`; an outage is 502, never zero rows) — never another service's tables. The run, saved
+    run and rows doors ride the gateway's `portfolio-service-long` route (their strict reads reach about 315 s).
   - `report-dataset-bankwide` reads every row, `report-dataset-own-book` (RM) the counterparties whose `rmId` is the
     reader (read live) and their deals; neither is 403.
   - A money field is `FieldSpec.money(name, currencyField)`: an aggregate over two currencies, an unstated one or no

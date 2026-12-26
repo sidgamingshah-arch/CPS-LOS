@@ -118,7 +118,8 @@ role directory, the dashboard registry (a shared widget), the reader's scope (fo
 OWN_BOOK) and the dataset's owners (one to four reads; an org roll-up is four), so its chain can reach about 335 s,
 past the default route's 120 s. The answer to a slow owner is then the widget's own NOT_STATED, never a gateway 504.
 `COMPLIANCE_RULE_EVENTS` reads the audit trail once per event type (31 reads) and has no run budget yet, so its
-worst chain is longer than any route; a run budget for that dataset is a follow-up.
+worst chain is longer than any route, through a widget or a report door alike; a run budget for that dataset is a
+follow-up.
 
 The three reads that resolve the reader's scope ride the same route: the list (the scope, then the registry),
 `GET shared/{key}` (the registry, then the scope) and `GET personal/{key}` (the scope). An OWN_UNIT scope alone is
@@ -129,6 +130,15 @@ owner is then answered by portfolio itself (late, or with the documented 502 / `
 share its read's path and ride the route too: a gateway route's predicates all apply to every path it lists, so a
 `Method=GET` predicate would also take the EWS scans and the preview `POST` off it. The personal list and the lint
 door stay on the default route.
+
+The report doors a widget is compared with ride the same route: `POST /api/reports/run`, `GET /api/reports/{key}/run`
+and `GET /api/reports/datasets/{key}/rows` resolve the reader's scope and then read the dataset's owners, each read
+strict at 5 s connect + 30 s read. An own-unit reader of a four-read org roll-up is eight such reads, 280 s, and a
+saved report reads its definition from config-service first, 315 s, before any role-directory read; a slow owner is
+then answered by portfolio itself, as for a widget. The dataset list (`GET /api/reports/datasets`, no remote read),
+the report lint door (`POST /api/reports/definitions/validate`) and the scheduled-send log
+(`GET /api/reports/schedule-runs`) read no owner (the last two only the role directory) and stay on the default
+route.
 
 Personal dashboards belong to their owner. The owner is compared by `ActorIdentity.same`, so a different letter
 case is the same person. Anyone else reads 404, never 403. Writes are locked under
