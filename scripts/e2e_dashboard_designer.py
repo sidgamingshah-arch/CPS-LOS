@@ -198,9 +198,8 @@ def _num(v):
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else v
 
 
-def evaluate(w, rows):
-    """The widget evaluated independently over the reader's dataset rows (EQ / IN / GT / BETWEEN filters, SUM / COUNT),
-    as a sorted list of canonical rows: what the widget's result must hold for that reader."""
+def kept(w, rows):
+    """The reader's dataset rows the widget's filters keep (EQ / IN / GT / BETWEEN)."""
     def keep(r):
         for f in w.get("filters") or []:
             v, op, want = r.get(f["field"]), f["op"], f["value"]
@@ -213,14 +212,43 @@ def evaluate(w, rows):
             if op == "BETWEEN" and not (isinstance(v, (int, float)) and want[0] <= v <= want[1]):
                 return False
         return True
+    return [r for r in rows if keep(r)]
+
+
+def evaluate(w, rows):
+    """The widget evaluated independently over the reader's dataset rows (EQ / IN / GT / BETWEEN filters, SUM / COUNT),
+    as a sorted list of canonical rows: what the widget's result must hold for that reader."""
     groups = {}
-    for r in rows:
-        if not keep(r):
-            continue
+    for r in kept(w, rows):
         acc = groups.setdefault(tuple(r.get(d) for d in w.get("dimensions") or []), [0.0] * len(w["measures"]))
         for i, m in enumerate(w["measures"]):
             acc[i] += 1 if m["agg"] == "COUNT" else float(r.get(m["field"]) or 0)
     return sorted(canon(list(k) + acc) for k, acc in groups.items())
+
+
+MIXED_CCY = "a cell or total holding more than one currency"
+
+
+def money_warnings(w, rows):
+    """The engine's own money warning for a PIPELINE widget over THESE rows (ReportEngine step 8): one per summed
+    amount (currency field `currency`) whose kept rows hold more than one currency, as its prefix. Only an aggregate
+    states it (its total over two currencies is Not stated, so it is never on the dataset rows read)."""
+    if w["dataset"] != "PIPELINE":
+        return []
+    ccys = sorted({str(r.get("currency")) for r in kept(w, rows) if r.get("currency") is not None})
+    if len(ccys) < 2:
+        return []
+    return [f"{m['as']}: {MIXED_CCY} ({', '.join(ccys)})" for m in w["measures"] if m["agg"] != "COUNT"]
+
+
+def warnings_match(res, w, rws):
+    """A widget's warnings are the dataset read's (where a scope note goes) plus exactly the money warnings its own
+    aggregate states over that reader's rows: never one more, never one fewer."""
+    ws = res.get("warnings") or []
+    money = [x for x in ws if MIXED_CCY in x]
+    want = money_warnings(w, rws.get("rows") or [])
+    return ([x for x in ws if MIXED_CCY not in x] == (rws.get("warnings") or [])
+            and len(money) == len(want) and all(x.startswith(p) for x, p in zip(money, want)))
 
 
 def result_rows(res):
@@ -543,9 +571,10 @@ def part_a():
             rws = ds_rows.get((reader, w["dataset"])) or {}
             res = run.get("result") or {}
             check(f"4 {reader} {w['id']}: the widget's rows are the widget evaluated over THAT reader's {w['dataset']} "
-                  f"dataset rows, and its warnings (where a scope note goes) are the dataset read's",
+                  f"dataset rows, and its warnings (where a scope note goes) are the dataset read's, plus only the "
+                  f"money warning its own aggregate states when those rows hold two currencies",
                   bool(rws) and result_rows(res) == evaluate(w, rws.get("rows") or [])
-                  and (res.get("warnings") or []) == (rws.get("warnings") or []),
+                  and warnings_match(res, w, rws),
                   f"{result_rows(res)} || {evaluate(w, rws.get('rows') or [])} || {res.get('warnings')} || "
                   f"{rws.get('warnings')}")
     rows_of = {}
