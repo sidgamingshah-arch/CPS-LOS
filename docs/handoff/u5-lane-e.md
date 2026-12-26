@@ -227,6 +227,12 @@ D1–D18 as in the brief stand unchanged. In addition:
 - Q7 Should EXPOSURE_BOOK's `ead`, `rwa` and `capitalRequired` declare their currency field (`currency`), so that a
   dashboard (and `/reports/run`) can no longer add two currencies there? Default: unchanged (out of this lane's files).
 - Q8 Should the widget-run path move to a `-long` gateway route (§9)? Default: unchanged until the integrator decides.
+  *Integrator (batch 3):* yes. A `portfolio-service-long` route already existed (EWS, 600 s), so the three widget
+  paths were added to its `Path` rather than a second route of that id at 150 s. Counting the connect timeouts and
+  the role-directory reads, the own-book chain above is about 160 s and an own-unit reader of a four-read org
+  roll-up about 335 s, both past 150 s; 600 s covers every dataset except `COMPLIANCE_RULE_EVENTS` (31 audit reads
+  in sequence), whose run budget is a follow-up. `e2e_http_timeouts` section 2 now routes `/portfolio` to its slow
+  stub and checks the three widget doors outlast the global bound while the dashboard's other doors do not.
 
 ## 9. Proposed text for the integrator
 

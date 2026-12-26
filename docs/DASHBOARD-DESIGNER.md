@@ -110,6 +110,15 @@ Each widget is its own request, so one slow or failed owner affects only its own
 | `PUT /api/dashboards/personal/{key} {title?, definition, baseVersion?}` | the owner | the saved item |
 | `DELETE /api/dashboards/personal/{key}?version=` | the owner | `{key, deleted}` |
 
+The three widget-run doors (a shared widget, a personal widget, the preview) ride the gateway's
+`portfolio-service-long` route (600 s). One run reads, in sequence and each strict at 5 s connect + 30 s read, the
+role directory, the dashboard registry (a shared widget), the reader's scope (four reads for OWN_UNIT, two for
+OWN_BOOK) and the dataset's owners (one to four reads; an org roll-up is four), so its chain can reach about 335 s,
+past the default route's 120 s. The answer to a slow owner is then the widget's own NOT_STATED, never a gateway 504.
+`COMPLIANCE_RULE_EVENTS` reads the audit trail once per event type (31 reads) and has no run budget yet, so its
+worst chain is longer than any route; a run budget for that dataset is a follow-up. Every other dashboard door stays
+on the default route.
+
 Personal dashboards belong to their owner. The owner is compared by `ActorIdentity.same`, so a different letter
 case is the same person. Anyone else reads 404, never 403. Writes are locked under
 `KeyedLock("personal-dashboard", ownerKey)` as the first statement, backed by a unique index. The cap is 20 per
