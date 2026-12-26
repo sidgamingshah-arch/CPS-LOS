@@ -111,7 +111,10 @@ Every file written is under `client/bdb/**`. Both guards exit 0 on every commit,
 | `5d76561` | round 2: suite checks that can fail (bdb-suite-1..4, 6a; cba-content-1/2) |
 | `06e1c6d` | round 2: handoff corrections and the Round 2 section (bdb-suite-5, 6b) |
 | `53b07a7` | round 2: forward merge of `origin/client/bdb` (`fc830e39`), approved once by the owner |
-| (this one) | round 2: merged-tip counts in this handoff |
+| `27c15e0` | round 2: merged-tip counts in this handoff |
+| `14fe556` | the authoring week merged into `client/bdb` at `c6b342a` (the forward merge of `product/base` `3c0195e4`) |
+| `a0bcc5f` | forward merge of `product/base` `18633f70` (`3c0195e4..18633f70`), no conflict |
+| (this one) | the row above and the section "Forward merge of product/base `18633f70`" |
 
 ## Verification
 
@@ -259,3 +262,20 @@ The integrator reviewed `87dbdb89`, with an adversarial verifier per area. There
   - Neighbours: `e2e_overlay_applier` 65 / 0, `e2e_bahrain_pack` 52 / 0, `e2e_islamic_finance` 74 / 0, `e2e_base_posture` 31 / 0, `e2e_jurisdiction_availability` 22 / 0, `e2e_channel_intake_safeguards` 83 / 0.
   - `e2e_bdb_overlay` in the regression hook (before the rekyc suites): 129 / 0, 111 s.
   - The report files went to scratch, not into the repo. The stack was stopped afterwards.
+
+## Forward merge of product/base `18633f70`
+
+**`a0bcc5f`** merges `product/base` `18633f70` into `client/bdb` `14fe556`. None of `3c0195e4..18633f70` was recorded here before (`c6b342a` brought `3c0195e4`):
+- `3c0195e4..d94c71d7`: U3 lane d (Account Aggregator consents) with its round-2 review; base regression 261 suites, 21,200 passed, 0 failed.
+- `d94c71d7..21be64df`: U3 lane e, the U1 lane c owner answers, the E4-E8 roadmap entry and batch 1 (U3 lanes c, a, f; U4 lanes a-d; U5 lanes c, d); base regression at `8fed3b07`: 274 suites, 23,126 passed, 0 failed.
+- `21be64df..18633f70`: batch 2 (U3 lane b; U4 lanes f, e; U5 lane b), the integrator's commits after it, and the batch-2 report (at `e803e578`: 278 suites, 23,937 passed, 1 failed, the pre-existing `e2e_case_isolation` copilot-intent defect, 151 / 0 re-run alone).
+
+**Conflicts: none.** No file under `client/bdb/**` changed, and the tree outside it equals `product/base` `18633f70`. The overlay tooling (`apply_overlay.py`, `e2e_overlay_applier.py`, `_ai_safety_harness.py`, `docs/OVERLAYS.md`, both guards) is unchanged in the range, so "Generic defect found" still stands. `overlay/content/islamic-finance.json` still equals base's `config/jurisdiction-packs/BH-CBB/islamic-finance.json` (sha256 `18abf11610b47706`), so the R3 risk needs no decision this time.
+
+**On `a0bcc5f`:**
+- `check_client_content --ref client/bdb`: 0 hits. `check_overlay_thin --ref client/bdb --base origin/product/base`: 32 paths, 0 problems. Both selftests PASS.
+- `check_migration_parity`, `check_pinned_supply_chain`, `py_compile scripts/*.py`: OK. `run_regression.py --list`: 279 suites, no duplicate, `e2e_bdb_overlay` 278th, `e2e_lifecycle_rekyc` last.
+- `apply_overlay --validate`: valid (54 steps). `perf_load_suite --selftest --targets client/bdb/perf-targets.json`: PASS.
+- `mvn -q -DskipTests -Dmaven.compiler.release=21 clean package`: exit 0. Frontend `npm ci`, `tsc --noEmit`, `npm run build`: exit 0, and every `*:selftest` passes.
+- Generated files: the HTTP client inventory is up to date, and `build_sbom.py --skip-maven` changed only the AI-BOM's wall-clock `generatedAt`, which was not committed.
+- Not run here: `e2e_bdb_overlay` and the full regression on the merged tip.
