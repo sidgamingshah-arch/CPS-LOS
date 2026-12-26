@@ -17,7 +17,7 @@ maker-checker.
 |---|---|---|
 | The image analyser | helix-common `dms/integrity/ImageForensics.java` (new) | Chosen by the bytes' magic (JPEG `FFD8FF`, PNG's 8-byte signature), never the declared type. JPEG: a marker walk (at most 4096 segments), EXIF / XMP / Photoshop APP13 / MPF read, SOF dimensions, the DQT tables. PNG: a chunk walk with CRC32 per chunk, tEXt / zTXt / iTXt (inflate capped per chunk and per file, the bytes inflated stated as `inflatedBytes`; a personal keyword is listed even when its body does not inflate), tIME, eXIf. Findings (all `audit.engine`, all `blocking: false`): `IMG_EDITOR_SOFTWARE` INFO (a listed editor named as a whole word in Software / CreatorTool / a history agent, or a Photoshop block), `IMG_MODIFIED_AFTER_CAPTURE` WARN (over 24 h), `IMG_MODIFIED_BEFORE_CAPTURE` WARN (JPEG: over a 60 s allowance; PNG, or a JPEG pair of one zoned and one zone-less date (`dateZones: MIXED`): over the 24 h zone tolerance), `IMG_DATA_AFTER_END` WARN (unless an MPF index, an XMP container, a motion-photo offset, a Samsung SEF trailer — alone, or after the MPF / container items — or ≤ 4096 bytes of padding accounts for it, labelled `trailerDeclaredBy`; the trailing bytes are never quoted), `IMG_CHUNK_CRC_MISMATCH` WARN, `IMG_STRUCTURE_ANOMALY` WARN (IDAT not consecutive, PLTE after IDAT, a duplicate IHDR, an unknown critical chunk), `IMG_TYPE_MISMATCH` INFO, and — Tier 2 — `IMG_QUANT_TABLES_SOFTWARE` INFO (every table equals an IJG-scaled Annex K table AND an EXIF Make / Model names a device) and `IMG_THUMBNAIL_MISMATCH` INFO (the EXIF thumbnail's aspect ratio differs by more than 3 %, Orientation 5–8 allowing the swap). A walk that cannot be followed is ONE INFO `IMG_STRUCTURE_UNREADABLE`, coverage INCOMPLETE, the walk's other findings dropped. The summary is capped to the 1400-character tamper budget (`summaryTruncated`), strings to 160 characters, lists to 12. |
 | The metadata reader | helix-common `dms/integrity/ImageMetadataReader.java` (new) | Bounded TIFF IFD reader (IFD0 / Exif / GPS / IFD1, at most 512 entries per IFD, loops refused); Make / Model / Software / DateTime only from IFD0, DateTimeOriginal never from IFD1; personal tags (Artist, Copyright, owner / body / lens / camera serial numbers, …) reported by NAME only, their values never read; XMP scanned as bounded text with no XML parser (no entity resolution, no fetch); PNG text chunks with a capped inflate. |
-| The branch | helix-common `DocumentIntegrityService.java` `:41-42` (javadoc) and `:146-157` (inside the `try` at `:145`) | `ImageForensics.detect(content)` first; an image whose bytes also carry a PDF (`DocumentText.carriesPdf(name, type, content)`, round 3: the PDF magic in the first 1024 bytes, or anywhere when the file is declared a PDF by name or content type) is ALSO read by `PdfForensics`, its findings added, one `IMG_EMBEDDED_PDF` WARN (non-blocking) and `checks.tamper.pdf {coverage}` (round 2, u5f-forensics-1); then the PDF path unchanged; otherwise NOT_APPLICABLE naming PDF, JPEG and PNG. |
+| The branch | helix-common `DocumentIntegrityService.java` `:41-42` (javadoc) and `:146-157` (inside the `try` at `:145`) | `ImageForensics.detect(content)` first; an image the platform may read as a PDF (round 4: `DocumentText.isPdf(name, type, content)` — `%PDF-` in the first 1024 bytes, or declared a PDF by name or content type) is ALSO read by `PdfForensics`; where it finds PDF structure (an object, or a `%PDF-` / `%FDF-` header — `DocumentIntegrityService.pdfStructure`) its findings are added, one `IMG_EMBEDDED_PDF` WARN (non-blocking) and `checks.tamper.pdf {coverage}` (round 2, u5f-forensics-1); then the PDF path unchanged; otherwise NOT_APPLICABLE naming PDF, JPEG and PNG. |
 | The PROPENSITY grammar | helix-common `policy/OpportunityScoringPolicy.java` | `PROPENSITY? {weight, lookbackMonths, components {REPEAT_BORROWING? {share, fullAtApplications}, APPROACH_RESPONSE? {share, minApproaches}}}`: closed keys at every level; weight a finite 0..100 that counts in the 100; `lookbackMonths` a whole 1..120; each share finite, in (0, 1], the shares summing to 1; each limit a whole 1..50; at least one component. Each fault is named alone (no "sum to 100" beside it). Absent from `defaults()` and the seed. |
 | The scorer | decision `service/OpportunityPropensity.java` (new); `OpportunityService.java` one statement after `walletShare` and one private method `propensity` | REPEAT_BORROWING: sanctioned applications (APPROVED / CONDITIONALLY_APPROVED / DISBURSED) created in the lookback, `min(1, n / fullAtApplications)`, every other status listed and not counted. APPROACH_RESPONSE: converted ÷ TAKEN actions of the counterparty in the lookback (every actor's rows), NOT_STATED below `minApproaches` (a DISMISSED is listed apart, never an approach). Signal = Σ share × component signal over the STATED components — never renormalised. An origination outage is NOT_STATED with the upstream's reason, never 0. The factor carries `actionable: false` and no suggestion; `TYPES` is unchanged (an action of type PROPENSITY is 400). The extra reads run only while the factor is in force, outside any transaction. |
 | The screen filter | `frontend/src/pages/Opportunities.tsx:41` (+ the comment `:4-6`) | The opportunity-type picker leaves out a factor with `actionable: false`. `doc-integrity.tsx:5` comment names image indicators. |
@@ -161,9 +161,10 @@ Three independent reviewers (backend, frontend, test honesty) and one adversaria
 The brief's D1–D12 stand as written, with D5 sharpened in round 2. Added or sharpened while building:
 
 - **D5, sharpened (round 2, u5f-forensics-1).** The analyser is still chosen by the bytes' magic, but bytes that also
-  carry the PDF magic in their first 1024 bytes, or anywhere when the file is declared a PDF (round 3,
-  `DocumentText.carriesPdf`), are checked as a PDF too, because the rest of the platform (PDFBox in `DocumentText`,
-  origination's extraction) reads them as one — and PDFBox finds a declared PDF's header wherever it sits. A disagreeing declaration, or a second format in the
+  carry the PDF magic in their first 1024 bytes, and any image file declared a PDF (round 4), are read by
+  `PdfForensics` too, because the rest of the platform (PDFBox in `DocumentText`, origination's extraction) reads them
+  as one — PDFBox 3 loads a declared PDF leniently, needing no `%PDF-` header at all. Its findings count only where it
+  finds PDF structure (an object, or a `%PDF-` / `%FDF-` header), so a plain image merely named `.pdf` adds nothing. A disagreeing declaration, or a second format in the
   same bytes, is never a reason to skip a check. On the cut, such bytes went to PdfForensics only; at `fe8d874` to the
   image walk only; now to both.
 
@@ -193,8 +194,9 @@ The brief's D1–D12 stand as written, with D5 sharpened in round 2. Added or sh
   `e2e_policy_library`, `e2e_prompt_injection`, `e2e_dms_crm` and `e2e_cam_guardrails`; none asserts it, all green;
 - an image declared as a PDF is analysed as an image;
 - (round 2) bytes carrying an image magic and the PDF magic get the PDF findings the cut gave them, plus
-  `IMG_EMBEDDED_PDF` WARN and `checks.tamper.pdf {coverage}` beside the image's `{coverage, summary}`; (round 3) the
-  PDF magic counts in the first 1024 bytes, or anywhere when the file is declared a PDF (`DocumentText.carriesPdf`);
+  `IMG_EMBEDDED_PDF` WARN and `checks.tamper.pdf {coverage}` beside the image's `{coverage, summary}`; (round 4) every
+  image declared a PDF is read by PdfForensics, its findings added only where it finds PDF structure (an object, or a
+  `%PDF-` / `%FDF-` header) — the cut read every declared PDF with PdfForensics, so this restores that reach;
 - (round 2) a JPEG ending in a Samsung SEF trailer that tiles exactly no longer reads `IMG_DATA_AFTER_END`
   (`trailerDeclaredBy` `SAMSUNG_SEF`, `MPF+SAMSUNG_SEF` or `XMP_CONTAINER+SAMSUNG_SEF`);
 - (round 2) a JPEG whose dates pair one zoned and one zone-less value compares them with the 24 h tolerance both
@@ -243,7 +245,7 @@ WARN. Added:
 
 - After "a matched signature can only be rejected." in the bullet beginning "**Every stored document is scanned and checked; only a quarantine changes anything**":
 
-  > JPEG / PNG files are read by helix-common `ImageForensics` (chosen by the bytes' magic, never the declared type; bytes that also carry `%PDF-` in their first 1024 bytes, or anywhere when the file is declared a PDF, are checked as a PDF too, `IMG_EMBEDDED_PDF` WARN): EXIF / XMP / Photoshop APP13 editor and date indicators (an editor is named only as a whole word, a version may follow; one zoned and one zone-less date compare with the zone tolerance both ways), data after the image end unless the file itself declares it (an MPF index, an XMP container, a motion-photo offset, a Samsung SEF trailer, alone or after MPF / container items) or it is padding, PNG CRC and chunk-order anomalies, a declared-vs-detected type note, and two INFO notes, standard (IJG) quantisation tables on a device-named image and an EXIF thumbnail whose aspect differs from the image's. A structure the walk cannot follow is one INFO `IMG_STRUCTURE_UNREADABLE` (coverage INCOMPLETE), never clean, never a tamper finding, and states no absence. No image finding blocks; GPS / owner / serial / author metadata is reported only as present; XMP is scanned as text, never parsed as XML. `e2e_image_forensics`.
+  > JPEG / PNG files are read by helix-common `ImageForensics` (chosen by the bytes' magic, never the declared type; bytes that also carry `%PDF-` in their first 1024 bytes, and any image file declared a PDF, are checked by `PdfForensics` too; its findings, `IMG_EMBEDDED_PDF` WARN and `checks.tamper.pdf` are added only when it finds PDF structure (an object, or a `%PDF-` / `%FDF-` header)): EXIF / XMP / Photoshop APP13 editor and date indicators (an editor is named only as a whole word, a version may follow; one zoned and one zone-less date compare with the zone tolerance both ways), data after the image end unless the file itself declares it (an MPF index, an XMP container, a motion-photo offset, a Samsung SEF trailer, alone or after MPF / container items) or it is padding, PNG CRC and chunk-order anomalies, a declared-vs-detected type note, and two INFO notes, standard (IJG) quantisation tables on a device-named image and an EXIF thumbnail whose aspect differs from the image's. A structure the walk cannot follow is one INFO `IMG_STRUCTURE_UNREADABLE` (coverage INCOMPLETE), never clean, never a tamper finding, and states no absence. No image finding blocks; GPS / owner / serial / author metadata is reported only as present; XMP is scanned as text, never parsed as XML. `e2e_image_forensics`.
 
 - After "need `value-chain-lead-approve` ≠ the proposer." in the bullet beginning "**RM next-best-action is deterministic, governed, and contacts no one**":
 
@@ -424,10 +426,11 @@ The frontend was not re-run in round 2: no frontend file changed since round 1 (
 - **u5f-forensics-3** (the container and motion-photo accounting trust one self-declared number): the brief
   prescribes that rule (`u5-brief-f.md:278`); a magic check on the payload would not stop a forger who can write an
   XMP attribute; and the polyglot evasion it names is closed by u5f-forensics-1, which runs PdfForensics whatever the
-  trailer accounting says — on the round-3 condition (`DocumentText.carriesPdf`): `%PDF-` in the first 1024 bytes, or
-  anywhere when the file is declared a PDF. A PDF hidden in a declared trailer of a file declared an image is not
-  read as a PDF by PDFBox anywhere in the platform either (origination's `kind()` and `DocumentText` choose PDFBox only
-  by the declaration or the leading magic), so nothing reads it as a statement.
+  trailer accounting says — on the round-4 condition (`DocumentText.isPdf`, the test that sends bytes to PDFBox):
+  `%PDF-` in the first 1024 bytes, or any file declared a PDF, header or none, kept where PdfForensics finds PDF
+  structure. A PDF hidden in a declared trailer of a file declared an image is not read as a PDF by PDFBox anywhere in
+  the platform either (origination's `kind()` and `DocumentText` choose PDFBox only by the declaration or the leading
+  magic), so nothing reads it as a statement.
 - **u5f-propensity-2** (every raw TAKEN row is an approach; one application can be linked to many TAKEN rows): the
   brief prescribes this counting rule verbatim (`u5-brief-f.md:461`); one conversion per application would be an F4
   change to `convert`, outside this lane.
@@ -486,3 +489,63 @@ No full regression was run in round 3 (not asked); §10.2's round-2 figures stan
 
 Nothing in round 3 needed an approval that was not available. The CLAUDE.md sentence in §9 (now with the round-3
 wording) is still for the integrator to place.
+
+## 12. Round 4
+
+The integrator's round-4 review (NOT_READY on NEW-R3-1). The fix is a new commit on the branch; product/base was not
+merged in. Built with `mvn -DskipTests clean package` (`-Dmaven.compiler.release=21` on the command line only); the
+CLAUDE.md javap recipe on `origination-service/target/origination-service.jar` lists
+`static boolean pdfStructure(com.helix.common.dms.integrity.PdfForensics$Report, byte[]);` in the embedded
+helix-common's `DocumentIntegrityService`, and `carriesPdf` no longer in `DocumentText`.
+
+### 12.1 The fix (`13cb9cf`; docs `7bf1d7e`, this commit)
+
+The preferred fix. In the image arm (`DocumentIntegrityService.java:152-165`) PdfForensics runs on
+`DocumentText.isPdf(name, type, content)` — declared a PDF, or `%PDF-` in the first 1024 bytes: the test that sends
+the bytes to PDFBox (`DocumentText.java:106`). Its findings, `IMG_EMBEDDED_PDF` and `checks.tamper.pdf` are added only
+when `pdfStructure` holds: the summary's `objects` > 0, or `%PDF-` / `%FDF-` anywhere in the bytes. The gate is decided
+before `ImageForensics.analyse`, so `extra` and the stored-map budget are as in round 3 (`budget_pdf_png` still stores
+556 characters). `DocumentText.carriesPdf` had no other caller and is retired: `DocumentText.java` is byte-identical
+to the cut again. The class javadoc and the arm's comment state the rule.
+
+G adds `fdf_pdf_png` (a pdFx chunk whose PDF starts `%FDF-1.4`, at byte 41; no `%PDF-`) and `headless_pdf_png` (a
+1100-byte text chunk, then the PDF body from its first `1 0 obj`, at byte 1161; no `%PDF-` / `%FDF-`), each checked
+for those offsets. As statement.pdf / application/pdf each reads PDF_TEXT_OVER_WHITEOUT WARN + IMG_EMBEDDED_PDF WARN
+(not blocking), FINDINGS_OPEN, `tamper.pdf` stated; as photo.png / image/png no PDF_ code, no IMG_EMBEDDED_PDF, no
+`pdf` key. The `jpeg_as_pdf` check adds: no IMG_EMBEDDED_PDF and no `tamper.pdf`.
+
+### 12.2 The premise, live
+
+Uploaded as statement.pdf on the suite's private stack (printed by the suite on every run):
+
+| Fixture | Origination `extractionMethod` | Extracted text holds "Debt service coverage ratio" | Integrity `textMethod` / `textNote` |
+|---|---|---|---|
+| `fdf_pdf_png` | PDFBOX | yes | PDFBOX / none |
+| `headless_pdf_png` | PDFBOX | yes | PDFBOX / none |
+
+So PDFBox reads both as statements; the residual was real, and the fix closes it.
+
+### 12.3 Suites (own private stacks, final jars)
+
+| Suite | Result |
+|---|---|
+| `e2e_image_forensics --selftest` | 52 passed, 0 failed |
+| `e2e_image_forensics` | **235 passed, 0 failed** (224 at round 3) |
+| `e2e_document_integrity` | **68 passed, 0 failed** |
+
+### 12.4 Mutations (the §10.2 driver: `helix-auth,helix-common,counterparty-service,origination-service` clean, `e2e_image_forensics`, `git checkout --`)
+
+| Row | Line changed | Result | Failing checks | `git diff --quiet` after revert |
+|---|---|---|---|---|
+| M1 (driver id Z1) | `DocumentIntegrityService.java:158` `DocumentText.isPdf(doc.getFilename(), doc.getContentType(), content)` → round 3's `carriesPdf` rule inlined: `DocumentText.isPdf(null, null, content) \|\| (DocumentText.isPdf(name, type, null) && contains(content, "%PDF-"))` | 233 passed, **2 failed** | `fdf_pdf_png` as statement.pdf, `headless_pdf_png` as statement.pdf — nothing else | 0 |
+| M2 (driver id Z2) | `DocumentIntegrityService.java:160` `if (pdfStructure(probe, content))` → `if (true)` (the structure gate dropped) | 234 passed, **1 failed** | `jpeg_as_pdf` "...and no PDF structure in it: no IMG_EMBEDDED_PDF and no tamper.pdf" | 0 |
+
+A note on the record: the driver's first two runs used the ids M1 / M2, which round 1's rows already hold, so they
+re-ran those older rows (the later dict entry wins) and gave figures that are not these mutations. Renamed Z1 / Z2;
+the table is from that run, and M1 was also reproduced by hand (the same 2 failures). The final jars were rebuilt
+clean after the driver.
+
+### 12.5 Left for the owner
+
+Nothing in round 4 needed an approval that was not available. §9's CLAUDE.md sentence now carries the round-4 wording
+for the integrator to place. Q-f2 and Q-f7 to Q-f11 are unchanged.
