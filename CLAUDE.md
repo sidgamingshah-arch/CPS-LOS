@@ -1531,7 +1531,8 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
 - **Report datasets read owners, within the reader's scope, in one currency** (Theme M, portfolio `reports/`).
   - A governed dataset is a `DatasetSpec.scoped(...)` whose reader quotes an owner's API through `ReportSourceClient`
     (as `system.report-reader`; an outage is 502, never zero rows) — never another service's tables. The run, saved
-    run and rows doors ride the gateway's `portfolio-service-long` route (their strict reads reach about 315 s).
+    run and rows doors ride the gateway's `portfolio-service-long` route (their strict reads reach about 315 s, except
+    `COMPLIANCE_RULE_EVENTS`: 31 audit reads, past that route too, with no run budget yet).
   - `report-dataset-bankwide` reads every row, `report-dataset-own-book` (RM) the counterparties whose `rmId` is the
     reader (read live) and their deals; neither is 403.
   - A money field is `FieldSpec.money(name, currencyField)`: an aggregate over two currencies, an unstated one or no
