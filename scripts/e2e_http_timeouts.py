@@ -1,34 +1,38 @@
 #!/usr/bin/env python3
 """ENG-03: the outbound timeouts hold against a peer that stalls (needs the built jars; binds only free ports).
 
+  0. SWEEP NAMES. Every ScheduledSweep class in portfolio-service and decision-service is read from its Java source:
+     its NAME constant, which name() returns, is the name its run-now door answers on. A class whose NAME cannot be
+     read, a sweep made some other way and a sweep class in helix-common each fail the suite. Section 2 probes every
+     name found; RUN_NOW_STAYS (empty) holds any run-now kept on the default route, with its reason.
   1. BODY STALL. A stub answers 200 + headers + 10 of 100 body bytes, then stalls. Through HelixRestClients with a
      2 s read timeout, the URL_CONNECTION transport, the JDK transport and a bare JDK client sent through
      HelixRestClients.send must each give up (scripts/http_timeouts/BodyStall.java, run against the helix-common
      embedded in config-service's jar).
   2. GATEWAY. A private gateway (free port) routes /workflow and /copilot to a stub that answers after 4 s, with the
-     global response timeout set to 2 s: /workflow must 504 at ~2 s, /copilot (route metadata 300 s) must 200.
-     Batch 3: /portfolio goes to the same stub. The three dashboard widget-run paths (a shared widget, a personal
-     widget, the preview POST) ride portfolio-service-long and must 200. Batch 5: so do the three reads that resolve
-     the reader's scope (the list, GET shared/{key}, GET personal/{key}), the PUT and DELETE that share the personal
-     read's path, and the three report doors that resolve the reader's scope and then read the dataset's owners (the
-     report run, the saved report run, the dataset rows read); the personal list, the two lint POSTs, the dataset
-     list and the scheduled-send log stay on the default portfolio route and must 504 at ~2 s. Each portfolio
-     sweep's run-now (report-schedule-sweep, cbs-delivery-sweep: the answer waits for the whole pass) rides the long
-     route by its exact path and must 200; the sweep status read and a run-now of a name no portfolio sweep is
-     registered under stay on the default route and must 504 at ~2 s. So do the monitoring sweep and its one-exposure
-     form (the EWS scan per exposure, then a collections case on an escalation) and must 200; the monitoring artifacts
-     register and a deeper path no door holds stay on the default route and must 504 at ~2 s. /decision goes to the
-     same stub: each scheduled decision sweep's run-now (esign-refresh-sweep, auto-decision-qa, mer-sweep,
-     charge-filing-sweep, auto-decision-drift) rides decision-service-long by its exact path and must 200; the
-     decision sweep status read and a run-now of an unregistered name stay on the default route and must 504 at ~2 s.
-     So do the doors a person presses for such a pass (the MER sweep and reminders, the covenant run and alerts, the
-     lifecycle outbox sweep) and the two re-sends (a commodity order's, an e-sign request's), each by its exact path,
-     and must 200; the reads beside them and a deeper path no door holds stay on the default route and must 504.
+     global response timeout set to 2 s: /workflow must 504 at ~2 s, /copilot (route metadata 300 s) must 200. Batch 3:
+     /portfolio goes to the same stub. The three dashboard widget-run paths (a shared widget, a personal widget, the
+     preview POST) ride portfolio-service-long and must 200. Batch 5: so do the three reads that resolve the reader's
+     scope (the list, GET shared/{key}, GET personal/{key}), the PUT and DELETE that share the personal read's path,
+     and the three report doors that resolve the reader's scope and then read the dataset's owners (the report run, the
+     saved report run, the dataset rows read); the personal list, the two lint POSTs, the dataset list and the
+     scheduled-send log stay on the default portfolio route and must 504 at ~2 s. Each portfolio sweep's run-now (each
+     name section 0 found: the answer waits for the whole pass) rides the long route by its exact path and must 200;
+     the sweep status read and a run-now of a name no portfolio sweep is registered under stay on the default route and
+     must 504 at ~2 s. So do the monitoring sweep and its one-exposure form (the EWS scan per exposure, then a
+     collections case on an escalation) and must 200; the monitoring artifacts register and a deeper path no door holds
+     stay on the default route and must 504 at ~2 s. /decision goes to the same stub: each scheduled decision sweep's
+     run-now (each name section 0 found) rides decision-service-long by its exact path and must 200; the decision sweep
+     status read and a run-now of an unregistered name stay on the default route and must 504 at ~2 s. So do the doors
+     a person presses for such a pass (the MER sweep and reminders, the covenant run and alerts, the lifecycle outbox
+     sweep) and the two re-sends (a commodity order's, an e-sign request's), each by its exact path, and must 200; the
+     reads beside them and a deeper path no door holds stay on the default route and must 504.
 
 Usage: python3 scripts/e2e_http_timeouts.py   (after mvn -DskipTests package). Standard library only.
 """
 import http.server
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -47,6 +51,74 @@ def check(name, ok, detail=""):
     print(("PASS " if ok else "FAIL ") + name + (f"  [{detail}]" if detail else ""))
     if not ok:
         FAILS.append(name)
+
+
+# Batch 5: the run-now probes are derived from the code, never typed. Each ScheduledSweep class in these services
+# names its sweep in a NAME constant that name() returns, and POST /api/sweeps/{name}/run-now matches that name. A
+# renamed or newly registered sweep therefore changes the path probed, and the probe fails unless the -long route
+# holds the new path. A sweep class whose NAME cannot be read fails the suite, naming its file.
+SWEEP_SERVICES = ("portfolio", "decision")
+SWEEP_CLASS_RX = re.compile(r"\bclass\s+(\w+)\b[^{;]*?\bimplements\b[^{;]*?\bScheduledSweep\b")
+SWEEP_NAME_RX = re.compile(r"\bstatic\s+final\s+String\s+NAME\s*=\s*\"([^\"]+)\"\s*;")
+SWEEP_NAME_RETURNS_NAME_RX = re.compile(r"\bString\s+name\s*\(\s*\)\s*\{\s*return\s+NAME\s*;\s*\}")
+# A sweep made some other way (an anonymous class, a bean method returning one) has no NAME the scan can read.
+SWEEP_UNREADABLE_RX = re.compile(r"\bnew\s+ScheduledSweep\s*\(|\bScheduledSweep\s+\w+\s*\(")
+# The registered sweeps whose run-now stays on the default route, each with the reason its pass cannot pass 120 s;
+# each is probed for 504 instead of 200. Empty: every portfolio and decision sweep's pass can outlast 120 s (the
+# -long route comments count each chain), so every run-now rides its service's -long route. An entry needs its
+# counted chain in its reason, and must name a sweep the scan found.
+RUN_NOW_STAYS = {"portfolio": {}, "decision": {}}
+
+
+def java_sources(src_root):
+    for dirpath, _, files in sorted(os.walk(src_root)):
+        for fn in sorted(files):
+            if fn.endswith(".java"):
+                path = os.path.join(dirpath, fn)
+                with open(path, encoding="utf-8", errors="ignore") as fh:
+                    yield path, fh.read()
+
+
+def registered_sweeps(root=ROOT):
+    """{service: {sweep name: class file}} for every ScheduledSweep class in portfolio- and decision-service."""
+    print("== 0. the run-now probes are derived from the sweeps' NAME constants")
+    shared = [os.path.relpath(path, root) for path, src in
+              java_sources(os.path.join(root, "helix-common", "src", "main", "java")) if SWEEP_CLASS_RX.search(src)]
+    check("no ScheduledSweep class is in helix-common (one would register in every service, unprobed here)",
+          not shared, ", ".join(shared))
+    out = {}
+    for svc in SWEEP_SERVICES:
+        src_root = os.path.join(root, f"{svc}-service", "src", "main", "java")
+        names = {}
+        unreadable = []
+        for path, src in java_sources(src_root):
+            rel = os.path.relpath(path, root)
+            if SWEEP_UNREADABLE_RX.search(src):
+                unreadable.append(rel)
+            cls = SWEEP_CLASS_RX.search(src)
+            if cls:
+                m = SWEEP_NAME_RX.findall(src)
+                returns = SWEEP_NAME_RETURNS_NAME_RX.search(src)
+                ok = len(m) == 1 and returns is not None and m[0] not in names
+                check(f"{svc}: {cls.group(1)} names its sweep in one NAME constant that name() returns, held by no "
+                      f"other class", ok, f"{rel}: {len(m)} NAME constant(s), name() "
+                      + ("returns NAME" if returns else "does not return NAME")
+                      + (f", {m[0]!r} also in {names[m[0]]}" if len(m) == 1 and m[0] in names else "")
+                      + ("" if ok else " (the suite cannot derive this sweep's run-now path: declare one static "
+                         "final String NAME, a literal, and return it from name())"))
+                if ok:
+                    names[m[0]] = rel
+        check(f"{svc}: every ScheduledSweep is a class whose NAME the scan can read", not unreadable,
+              ", ".join(unreadable))
+        check(f"{svc}: the scan found the service's ScheduledSweep classes", bool(names),
+              f"{len(names)} under {os.path.relpath(src_root, root)}: " + ", ".join(sorted(names)))
+        stays = RUN_NOW_STAYS.get(svc, {})
+        unknown = sorted(n for n in stays if n not in names)
+        check(f"{svc}: every run-now stay names a registered sweep and states its reason",
+              not unknown and all(str(r).strip() for r in stays.values()),
+              f"{len(stays)} stay(s); not registered: {unknown}")
+        out[svc] = names
+    return out
 
 
 def free_port():
@@ -137,7 +209,7 @@ def body_stall():
         print(p.stderr[-2000:])
 
 
-def gateway():
+def gateway(sweeps):
     print("== 2. the gateway bounds every route; a long route's metadata outlasts the global bound")
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Slow)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -168,6 +240,22 @@ def gateway():
                     return r.status, time.time() - t0
             except urllib.error.HTTPError as e:
                 return e.code, time.time() - t0
+
+        def run_now_probes(svc):
+            # Every sweep the scan found is probed at the run-now path its NAME gives: on the -long route (200 after
+            # the stub's 4 s), or, when RUN_NOW_STAYS names it with its reason, on the default route (504 at ~2 s).
+            check(f"{svc}: the scan derived the sweep names to probe", bool(sweeps.get(svc)), str(sweeps.get(svc)))
+            for name in sorted(sweeps.get(svc, {})):
+                path = f"/{svc}/api/sweeps/{name}/run-now"
+                st, secs = get(path, "POST")
+                if name in RUN_NOW_STAYS.get(svc, {}):
+                    check(f"a {svc} sweep's run-now kept on the default route (POST {path}: "
+                          f"{RUN_NOW_STAYS[svc][name]}) answers 504 at ~2 s", st == 504 and secs < 3.5,
+                          f"{st} in {secs:.2f} s")
+                else:
+                    check(f"a {svc} sweep's run-now (POST {path}, from {sweeps[svc][name]}), which answers when its "
+                          f"pass is done, outlasts the global bound on {svc}-service-long",
+                          st == 200 and 3.5 < secs < 10, f"{st} in {secs:.2f} s")
 
         st, secs = get("/workflow/api/x")
         check("a route under the global 2 s bound answers 504 at ~2 s", st == 504 and secs < 3.5, f"{st} in {secs:.2f} s")
@@ -219,11 +307,8 @@ def gateway():
         # (the report-schedule sweep reads each due schedule's definition and the dataset's owners, 35 s each; the CBS
         # delivery sweep posts up to 20 due deliveries at up to 30 s each), so each run-now rides portfolio-service-long
         # by its exact path. The status read and a name no portfolio sweep is registered under stay on the default route.
-        for path in ("/portfolio/api/sweeps/report-schedule-sweep/run-now",
-                     "/portfolio/api/sweeps/cbs-delivery-sweep/run-now"):
-            st, secs = get(path, "POST")
-            check(f"a portfolio sweep's run-now (POST {path}), which answers when its pass is done, outlasts the "
-                  f"global bound on portfolio-service-long", st == 200 and 3.5 < secs < 10, f"{st} in {secs:.2f} s")
+        # The names probed are the sweeps' NAME constants (registered_sweeps), never a list typed here.
+        run_now_probes("portfolio")
         for path, method in (("/portfolio/api/sweeps", "GET"),
                              ("/portfolio/api/sweeps/e2e-unregistered-sweep/run-now", "POST")):
             st, secs = get(path, method)
@@ -253,12 +338,7 @@ def gateway():
         # and creates a task per renewal in its window; the charge filing posts up to 20 filings at up to 30 s; the
         # drift alerts read each pack and scheme line), so each run-now rides decision-service-long by its exact path.
         # The status read and a name no decision sweep is registered under stay on the default route.
-        for name in ("esign-refresh-sweep", "auto-decision-qa", "mer-sweep", "charge-filing-sweep",
-                     "auto-decision-drift"):
-            path = f"/decision/api/sweeps/{name}/run-now"
-            st, secs = get(path, "POST")
-            check(f"a decision sweep's run-now (POST {path}), which answers when its pass is done, outlasts the "
-                  f"global bound on decision-service-long", st == 200 and 3.5 < secs < 10, f"{st} in {secs:.2f} s")
+        run_now_probes("decision")
         for path, method in (("/decision/api/sweeps", "GET"),
                              ("/decision/api/sweeps/e2e-unregistered-sweep/run-now", "POST")):
             st, secs = get(path, method)
@@ -294,7 +374,8 @@ def gateway():
 
 
 if __name__ == "__main__":
+    SWEEPS = registered_sweeps()
     body_stall()
-    gateway()
+    gateway(SWEEPS)
     print("e2e_http_timeouts: " + ("OK" if not FAILS else f"{len(FAILS)} FAILED"))
     sys.exit(1 if FAILS else 0)
