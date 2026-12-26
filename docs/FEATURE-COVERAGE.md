@@ -7,8 +7,8 @@ generically, and configured via masters / rule packs / workflow definitions.
 
 **Legend** — ✅ built & tested · ◑ partial (core built, depth is config/impl) · ○ roadmap (seam exists)
 
-The platform is exercised by **133 end-to-end suites — 6727 assertions, 0 failures** — run by
-`scripts/run_regression.py` against a freshly built stack. `scripts/e2e_smoke.py` alone carries 428
+The platform is exercised by **281 end-to-end suites — 24838 assertions, 0 failures** — run by
+`scripts/run_regression.py` against a freshly built stack. `scripts/e2e_smoke.py` alone carries 550
 of them (single-deal, every module below) and `scripts/e2e_100_obligors.py` covers a distributed
 100-obligor book. Migration safety is asserted separately, because a fresh-stack run applies
 migrations to EMPTY tables and so cannot see either failure shape: `scripts/e2e_flyway_migration.py`
@@ -210,7 +210,7 @@ migrations to EMPTY tables and so cannot see either failure shape: `scripts/e2e_
 ## Honest scope statement
 
 The **architecture, generic engines, and the credit-decision spine are built and
-tested** — 133 suites / 6727 assertions / 0 failures through the gateway on a wiped, clean-built
+tested** — 281 suites / 24838 assertions / 0 failures through the gateway on a wiped, clean-built
 stack, plus three standalone migration harnesses. The credit lifecycle runs end to end —
 initiation → spreading (editable provenance grid, full cash-flow derivation, stub periods
 annualised before ratios, FX translation, CSV export) → rating (+ advisory RAG & macro overlays,
