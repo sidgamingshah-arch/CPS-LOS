@@ -2,7 +2,7 @@
  * Document integrity (E1) — shared by every document list: Deal Workspace documents, the Collateral Journey's
  * holding documents and the counterparty's documents.
  *
- * The integrity report is the platform's own DETERMINISTIC check of a stored file (malware scan, PDF tamper
+ * The integrity report is the platform's own DETERMINISTIC check of a stored file (malware scan, PDF / image tamper
  * indicators, CA-certificate UDIN, validity / expiry), read from the service whose store holds it. Findings are
  * indicators with evidence, never a verdict: only a quarantine (a matched malware signature, or a file no scanner
  * could scan under the fail-closed setting) stops a document being served. A named person who is NOT the uploader

@@ -263,6 +263,7 @@ public class OpportunityService {
         ClientPlanningTemplate cpt = latestCpt(ref);
         factors.add(crossSell(cpt, ref, policy));
         factors.add(walletShare(cpt, ref, policy));
+        if (!policy.factor(OpportunityScoringPolicy.PROPENSITY).isEmpty()) factors.add(propensity(ref, policy));
         factors.add(conductEws(ref, watch, policy));
         double total = 0;
         for (Map<String, Object> f : factors) total += (Double) f.get("contribution");
@@ -501,6 +502,26 @@ public class OpportunityService {
         String suggestion = open.isEmpty() ? null : "Review the " + open.size() + " open early-warning signal(s) before any approach";
         return factor(OpportunityScoringPolicy.CONDUCT_EWS, label, pen, true, signal, CompanyIntelService.READ, watch.source(),
                 facts, null, suggestion);
+    }
+
+    /**
+     * U5 lane f: the optional PROPENSITY factor, only while the policy names it. One origination read and one query
+     * of decision's own opportunity actions, outside any transaction (as every read of {@code score}); no suggestion,
+     * and {@code actionable: false} — it is never an opportunity type ({@link #TYPES} is unchanged).
+     */
+    private Map<String, Object> propensity(String ref, Policy policy) {
+        Map<String, Object> cfg = policy.factor(OpportunityScoringPolicy.PROPENSITY);
+        Map<?, ?> comps = cfg.get("components") instanceof Map<?, ?> m ? m : Map.of();
+        Read apps = comps.containsKey(OpportunityScoringPolicy.REPEAT_BORROWING)
+                ? reads.get(Upstream.ORIGINATION, "/api/applications/by-counterparty/{r}", ref) : null;
+        List<OpportunityAction> rows = comps.containsKey(OpportunityScoringPolicy.APPROACH_RESPONSE)
+                ? actions.findByCounterpartyRefOrderByIdDesc(ref) : List.of();
+        OpportunityPropensity.Result r = OpportunityPropensity.evaluate(cfg, apps, rows, Instant.now());
+        Map<String, Object> f = factor(OpportunityScoringPolicy.PROPENSITY, r.label(),
+                policy.num(OpportunityScoringPolicy.PROPENSITY, "weight", 0), false, r.signal(), r.status(), r.source(),
+                r.facts(), r.reason(), null);
+        f.put("actionable", false);
+        return f;
     }
 
     // ------------------------------------------------------------------ acting on an opportunity
