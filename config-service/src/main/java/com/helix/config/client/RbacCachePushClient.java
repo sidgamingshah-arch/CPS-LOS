@@ -11,9 +11,10 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * U4 lane d, round 2 (owner Q-c): after an approved change removes a role, each service's actor-directory cache is told
- * to drop its snapshot ({@code POST /api/governance/rbac/cache/invalidate}, helix-common {@code ActorRbacCacheController}),
- * so the removal is in force at once instead of at the end of the cache life. The services are the eight that
+ * U4 lane d, round 2 (owner Q-c): after an approved change removes a role or moves a person's org unit, each
+ * service's actor-directory cache is told to drop its snapshot ({@code POST /api/governance/rbac/cache/invalidate},
+ * helix-common {@code ActorRbacCacheController}), so the change is in force at once instead of at the end of the cache
+ * life. The services are the eight that
  * {@code AccessReportService} already reads, through the same {@code *_SERVICE_URL} properties: no new host. The call
  * carries no X-Actor, like every other caller of that endpoint: the lane's principal
  * {@value UserAdminReadClient#PRINCIPAL} is read-only ({@code ReadOnlyPrincipalGuard} refuses it any POST). A failure is

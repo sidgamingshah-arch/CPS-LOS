@@ -407,31 +407,40 @@ public class UserAdminService {
     public record Approval(Map<String, Object> change, Map<String, Object> credential) {
     }
 
-    /** What the approval's transaction committed, and the roles it removed (they decide the cache push). */
-    private record Applied(Approval approval, String actorKey, List<String> removedRoles) {
+    /**
+     * What the approval's transaction committed, the roles it removed and, for a MOVER whose org unit changed, the unit
+     * before and after (null when it did not change). Together they decide the cache push.
+     */
+    private record Applied(Approval approval, String actorKey, List<String> removedRoles,
+                           Map<String, Object> orgUnitMove) {
     }
 
     /**
      * Approves change {@code ref}: every record of the person moves in one transaction. Once it has committed, a
-     * change that removed a role (every LEAVER; a MOVER whose roles lose one) is pushed to each service's
-     * actor-directory cache (owner Q-c); each service's outcome is stated on the answer as {@code rbacCachePush}.
+     * change that removed a role (every LEAVER; a MOVER whose roles lose one) or moved the org unit (a MOVER whose
+     * orgUnit changed in any way, a narrowing included) is pushed to each service's actor-directory cache (owner Q-c;
+     * U4 lane d ND3: a unit-scoped read takes the reader's unit from that cache). Each service's outcome is stated on
+     * the answer as {@code rbacCachePush}.
      */
     public Approval approve(String ref, String actor, Map<String, Object> body) {
         Applied applied = approveInTransaction(ref, actor, body);
         boolean push = LEAVER.equals(String.valueOf(applied.approval().change().get("kind")))
-                || !applied.removedRoles().isEmpty();
+                || !applied.removedRoles().isEmpty()
+                || applied.orgUnitMove() != null;
         if (!push) return applied.approval();
         Map<String, Object> change = new LinkedHashMap<>(applied.approval().change());
-        change.put("rbacCachePush", pushRbacCaches(applied.approval().change(), applied.actorKey(), applied.removedRoles()));
+        change.put("rbacCachePush", pushRbacCaches(applied.approval().change(), applied.actorKey(), applied.removedRoles(),
+                applied.orgUnitMove()));
         return new Approval(change, applied.approval().credential());
     }
 
     /**
      * After the commit, never inside it: a service that cannot be told is logged and stamped on config's trail with its
      * reason ({@code USER_CHANGE_RBAC_PUSH_FAILED}); it never blocks or rolls back the approval, and that service's
-     * cache keeps the old roles until its own cache life ends.
+     * cache keeps the old roles and org unit until its own cache life ends.
      */
-    private Map<String, Object> pushRbacCaches(Map<String, Object> change, String key, List<String> removedRoles) {
+    private Map<String, Object> pushRbacCaches(Map<String, Object> change, String key, List<String> removedRoles,
+                                               Map<String, Object> orgUnitMove) {
         String ref = String.valueOf(change.get("changeRef"));
         List<Map<String, Object>> services = new ArrayList<>();
         List<String> failed = new ArrayList<>();
@@ -451,11 +460,12 @@ public class UserAdminService {
                 d.put("service", o.service());
                 d.put("reason", o.reason());
                 d.put("removedRoles", removedRoles);
+                if (orgUnitMove != null) d.put("orgUnit", orgUnitMove);
                 try {
                     audit.system(UserAdminReadClient.PRINCIPAL, "USER_CHANGE_RBAC_PUSH_FAILED",
                             "UserChange", ref, "Change " + ref + " for " + key + " applied, but " + o.service()
                                     + " was not told to drop its role cache (" + o.reason() + "); it keeps the old roles "
-                                    + "until its cache life ends", d);
+                                    + "and org unit until its cache life ends", d);
                 } catch (Exception e) {
                     log.error("user administration: could not stamp the failed role-cache push of {} to {}: {}", ref,
                             o.service(), e.toString());
@@ -464,12 +474,13 @@ public class UserAdminService {
         }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("removedRoles", removedRoles);
+        if (orgUnitMove != null) out.put("orgUnit", orgUnitMove);
         out.put("services", services);
         out.put("failed", failed);
         out.put("note", failed.isEmpty()
-                ? "Every service was told to drop its role cache: the removal is in force at once."
-                : "Not told: " + HumanText.list(failed) + ". Those services keep the old roles until their cache life "
-                        + "ends (helix.rbac.cache-ttl-seconds); the approval stands.");
+                ? "Every service was told to drop its role cache: the change is in force at once."
+                : "Not told: " + HumanText.list(failed) + ". Those services keep the old roles and org unit until their "
+                        + "cache life ends (helix.rbac.cache-ttl-seconds); the approval stands.");
         return out;
     }
 
@@ -622,7 +633,18 @@ public class UserAdminService {
             if (!JOINER.equals(c.getKind()) && end.roles() != null) {
                 for (String r : new TreeSet<>(s.roles())) if (!end.roles().contains(r)) removed.add(r);
             }
-            return new Applied(new Approval(out, credential), s.key(), removed);
+            // ND3: a MOVER whose org unit changed is pushed too, whatever the direction.
+            Map<String, Object> orgUnitMove = null;
+            if (MOVER.equals(c.getKind())) {
+                Object prior = s.role() == null || s.role().getPayload() == null ? null : s.role().getPayload().get("orgUnit");
+                String before = prior == null ? null : String.valueOf(prior);
+                if (!Objects.equals(before, end.orgUnit())) {
+                    orgUnitMove = new LinkedHashMap<>();
+                    orgUnitMove.put("before", before);
+                    orgUnitMove.put("after", end.orgUnit());
+                }
+            }
+            return new Applied(new Approval(out, credential), s.key(), removed, orgUnitMove);
         });
     }
 
@@ -1401,7 +1423,8 @@ public class UserAdminService {
                 : "Under " + securityMode + " the identity provider owns sessions: a leaver's identity-provider session "
                         + "is not ended here (end it at the identity provider). The role-cache push is not delivered under "
                         + securityMode + " (each service asks a bearer of it, and the push carries none): a removed role "
-                        + "takes effect at each service's role-cache life (helix.rbac.cache-ttl-seconds, default 5 s), "
+                        + "or a moved org unit takes effect at each service's role-cache life (helix.rbac.cache-ttl-seconds, "
+                        + "default 5 s), "
                         + "and the approval's answer names each service it could not tell.");
         m.put("login", builtInLogins() ? "built-in" : "NOT_APPLICABLE (the identity provider owns credentials)");
         if (JOINER.equals(c.getKind())) {

@@ -224,7 +224,9 @@ lane and left Q4 and Q11 to the owner's next step.
   What it does not cover: under oidc / ldap the push is not delivered (each service asks a bearer and the push carries
   none: eight FAILED, the role ends at each cache life, 5 s by default; round 3, ND2); a MOVER that only narrows the
   org unit pushes nothing (round 3, ND3: the push is decided by roles, and no service on this branch reads an org unit
-  for access — U3 lane b's unit scope is not here; once it is, a narrowed unit should push too); a service that could
+  for access — U3 lane b's unit scope is not here; once it is, a narrowed unit should push too; *integrator, batch 3:
+  done after the U3b merge — a MOVER whose org unit changes in any way is pushed through the same path, and
+  `e2e_user_admin` §N proves a narrowed unit reaches a unit-scoped read at once*); a service that could
   not be told keeps the old roles until its own cache life; a second
   instance of a service on PostgreSQL relies on that service's own invalidation bus (its endpoint publishes it); a
   generic Master Data ACTOR_ROLE approval pushes nothing (as before).

@@ -34,7 +34,11 @@ Proves:
   J. rows present: the lane's config-service over a copy of a store populated by the cut's jar applies V2.550 and
      V2.551, keeps every login row's old columns identical, defaults the new ones, and reports no schema problem;
   K. no secret anywhere: no initial or chosen password in the config store, its log, the audit trail or any read;
-  L. an unused initial credential expires (private config-service): refused, reason INITIAL_CREDENTIAL_EXPIRED.
+  L. an unused initial credential expires (private config-service): refused, reason INITIAL_CREDENTIAL_EXPIRED;
+  N. the role-cache push (private config-service, a private risk-service and origination-service whose role caches
+     live 600 s): a removed role is pushed and read at once, each failed push is stated and stamped; a MOVER that only
+     narrows the org unit (roles unchanged) is pushed too, and origination's unit-scoped deal list reads the narrowed
+     unit at once (U4 lane d ND3); a display-name-only mover pushes nothing.
 """
 import atexit
 import json
@@ -58,6 +62,7 @@ CONFIG_DB = os.path.join(DATA, "config.db")
 CONFIG_LOG = "/tmp/helix-config-service.log"
 CJAR = os.path.join(ROOT, "config-service", "target", "config-service.jar")
 RJAR = os.path.join(ROOT, "risk-service", "target", "risk-service.jar")
+OJAR = os.path.join(ROOT, "origination-service", "target", "origination-service.jar")
 CUT_DB = os.environ.get("UA_CUT_POPULATED_DB")   # a config.db populated by the cut's jar (section J)
 ADMIN, CHECKER = "config.admin", "config.checker"
 RM, RM2, HEAD = "rm.user", "rm.user2", "rm.head"
@@ -293,6 +298,29 @@ def boot_risk(data_dir, config_url):
     return boot_service(RJAR, data_dir, port, env, lambda base: call(
         "GET", "/api/governance/rbac/posture", base=base, timeout=5)[0] == 200, "risk.log",
         ("-Dhelix.rbac.cache-ttl-seconds=600",))
+
+
+def boot_origination(data_dir, config_url):
+    """A private origination-service (ND3): its role cache lives 600 s, so only the approval's push can refresh the
+    reader's org unit there. Decision, workflow, limit and FinExtract are a released port: nothing reaches a shared book."""
+    port = free_port()
+    dead = f"http://127.0.0.1:{free_port()}"
+    env = dict(os.environ, SERVER_PORT=str(port), HELIX_DATA_DIR=data_dir, **shared_urls(), AICAM_SERVICE_URL=dead,
+               FINEXTRACT_SERVICE_URL=dead, AUTOSCORING_SERVICE_URL=dead, CONFIG_SERVICE_URL=config_url)
+    env.update({"ORIGINATION_SERVICE_URL": f"http://127.0.0.1:{port}", "DECISION_SERVICE_URL": dead,
+                "WORKFLOW_SERVICE_URL": dead, "LIMIT_SERVICE_URL": dead})
+    return boot_service(OJAR, data_dir, port, env, lambda base: call(
+        "GET", "/api/governance/rbac/posture", base=base, timeout=5)[0] == 200, "origination.log",
+        ("-Dhelix.rbac.cache-ttl-seconds=600",))
+
+
+def put_master(mtype, key, payload, base):
+    """Maker-checker on a private config-service: ADMIN submits, CHECKER approves (the fixture's records)."""
+    st, rec, _ = call("POST", f"/api/masters/{mtype}", {"recordKey": key, "jurisdiction": None, "payload": payload},
+                      actor=ADMIN, base=base)
+    rec = must(st, rec, f"submit {mtype}/{key} on the private config-service")
+    st, ap, _ = call("POST", f"/api/masters/records/{rec['id']}/approve", actor=CHECKER, base=base)
+    return must(st, ap, f"approve {mtype}/{key} on the private config-service")
 
 
 def stop(proc):
@@ -1037,6 +1065,7 @@ if up:
     # Round 3 (ND5): cport is unbound while risk boots, so another process can take it; when config then fails on
     # a port in use, both are stopped and booted again on a new port (at most three tries).
     rtmp = tempfile.mkdtemp(prefix="ua-risk-")
+    otmp = tempfile.mkdtemp(prefix="ua-orig-")   # ND3: the private origination-service's own store
     clog = os.path.join(ptmp, "config.log")
     held = None
     for attempt in range(3):
@@ -1047,8 +1076,10 @@ if up:
             held.listen(1)
         mark = os.path.getsize(clog) if os.path.exists(clog) else 0
         rproc, RB, rup = boot_risk(rtmp, f"http://127.0.0.1:{cport}")
+        oproc, OB, oup = boot_origination(otmp, f"http://127.0.0.1:{cport}")
         proc, PB, up = boot_config(ptmp, {"HELIX_USER_ADMIN_MIN_ACCESS_ADMINS": str(MIN), "WORKFLOW_SERVICE_URL": dead,
-                                          "COUNTERPARTY_SERVICE_URL": dead, "RISK_SERVICE_URL": RB}, port=cport)
+                                          "COUNTERPARTY_SERVICE_URL": dead, "RISK_SERVICE_URL": RB,
+                                          "ORIGINATION_SERVICE_URL": OB}, port=cport)
         if up:
             break
         with open(clog, errors="replace") as fh:
@@ -1056,6 +1087,7 @@ if up:
             port_taken = "already in use" in fh.read()
         stop(proc)
         stop(rproc)
+        stop(oproc)
         if held:
             held.close()
             held = None
@@ -1122,6 +1154,66 @@ if up:
                   and all((e.get("detail") or {}).get("reason") for e in failed_ev), (st, [e.get("summary") for e in failed_ev]))
             check("N6 the change is APPLIED despite the failed pushes",
                   call("GET", f"/api/users/changes/{mvq.get('changeRef')}", actor=ADMIN, base=PB)[1].get("status") == "APPLIED")
+        print("== N (ND3). a MOVER that only narrows the org unit is pushed too; a unit-scoped read sees it at once ==")
+        check("N7 the private origination-service (role cache 600 s) is up", oup)
+        if oup:
+            # Fixture, on the private store only: a zone under the root and a region under the zone, and the
+            # deal-list-own-unit action (shipped with no role) granted to ANALYST.
+            st, os_rec, _ = call("GET", "/api/masters/ORG_STRUCTURE/DEFAULT", actor=ADMIN, base=PB)
+            lv = [x.get("code") for x in ((os_rec or {}).get("payload") or {}).get("levels") or []]
+            st, voc_p, _ = call("GET", "/api/users/vocabulary", actor=ADMIN, base=PB)
+            roots = [u.get("code") for u in (voc_p or {}).get("orgUnits", []) if lv and u.get("level") == lv[0]]
+            if len(lv) < 3 or not roots:
+                check("N8 the private store holds an org structure of three levels or more and an active root unit",
+                      False, (lv, roots))
+            else:
+                NZ, NR = f"UAZ{RUN}", f"UAR{RUN}"
+                put_master("ORG_UNIT", NZ, {"code": NZ, "level": lv[1], "parent": roots[0], "name": f"UA zone {RUN}",
+                                            "active": True}, PB)
+                put_master("ORG_UNIT", NR, {"code": NR, "level": lv[2], "parent": NZ, "name": f"UA region {RUN}",
+                                            "active": True}, PB)
+                st, ar, _ = call("GET", "/api/masters/ACTION_ROLE/deal-list-own-unit", actor=ADMIN, base=PB)
+                ar_p = dict((ar or {}).get("payload") or {})
+                ar_p["roles"] = sorted(set(ar_p.get("roles") or []) | {"ANALYST"})
+                put_master("ACTION_ROLE", "deal-list-own-unit", ar_p, PB)
+                NU = f"{P}.nu"
+                st, ch = joiner(NU, ["ANALYST"], base=PB, org_unit=NZ)
+                ch = must(st, ch, "propose the unit reader's joiner")
+                must(*approve(ch["changeRef"], base=PB)[:2], "approve the unit reader's joiner")
+                call("POST", "/api/governance/rbac/cache/invalidate", base=OB)   # fixture: origination reads them as now
+
+                def unit_read():
+                    st_, b_, _ = call("GET", "/api/applications/in-unit", actor=NU, base=OB)
+                    return st_, ((b_ or {}).get("scope") or {}) if isinstance(b_, dict) else {}, b_
+
+                st, sc, b = unit_read()
+                check("N8 before the mover origination's unit-scoped deal list reads the zone",
+                      st == 200 and sc.get("unit") == NZ and sc.get("unitLevel") == lv[1], (st, b))
+                st, mvn = mover(NU, base=PB, orgUnit=NR)
+                stn, bn, _ = approve(mvn["changeRef"], base=PB) if st == 200 else (st, mvn, {})
+                pushn = (bn or {}).get("rbacCachePush") or {}
+                byn = {x.get("service"): x for x in pushn.get("services", [])}
+                rec = call("GET", f"/api/masters/ACTOR_ROLE/{NU}", actor=ADMIN, base=PB)[1] or {}
+                check("N9 a MOVER that only narrows the org unit (roles unchanged) applies and is pushed: no role "
+                      "removed, the unit before and after stated, origination PUSHED",
+                      stn == 200 and (rec.get("payload") or {}).get("roles") == ["ANALYST"]
+                      and (rec.get("payload") or {}).get("orgUnit") == NR and pushn.get("removedRoles") == []
+                      and pushn.get("orgUnit") == {"before": NZ, "after": NR}
+                      and byn.get("origination-service", {}).get("status") == "PUSHED", (st, stn, msg(bn), pushn))
+                st, sc, b = unit_read()
+                check("N10 origination's unit-scoped deal list reads the narrowed region at once (well inside its "
+                      "600 s cache life)", st == 200 and sc.get("unit") == NR and sc.get("unitLevel") == lv[2], (st, b))
+                st, mvd = mover(NU, base=PB, displayName=f"UA unit reader {RUN} (renamed)")
+                std, bd, _ = approve(mvd["changeRef"], base=PB) if st == 200 else (st, mvd, {})
+                check("N11 a display-name-only mover (roles and unit unchanged) applies and pushes nothing",
+                      std == 200 and isinstance(bd, dict) and "rbacCachePush" not in bd, (st, std, msg(bd)))
+                st, mvw = mover(NU, base=PB, orgUnit=NZ)
+                stw, bw, _ = approve(mvw["changeRef"], base=PB) if st == 200 else (st, mvw, {})
+                pushw = (bw or {}).get("rbacCachePush") or {}
+                st, sc, b = unit_read()
+                check("N12 a widening move is pushed too, and the deal list reads the zone again at once",
+                      stw == 200 and pushw.get("orgUnit") == {"before": NR, "after": NZ} and st == 200
+                      and sc.get("unit") == NZ, (stw, msg(bw), pushw, st, b))
         HR = f"{P}.hr"
         apply_joiner(HR, ["RM"], base=PB)
         st, mv3 = mover(HR, base=PB, roles=["ANALYST"])
@@ -1132,8 +1224,11 @@ if up:
               (st, st3, msg(b3)))
     stop(proc)
     stop(rproc)
+    stop(oproc)
     scan_private(rtmp, "K2b'")
+    scan_private(otmp, "K2b''")
     shutil.rmtree(rtmp, ignore_errors=True)
+    shutil.rmtree(otmp, ignore_errors=True)
 stop(proc)
 scan_private(ptmp, "K2b")
 shutil.rmtree(ptmp, ignore_errors=True)

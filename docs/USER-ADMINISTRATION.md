@@ -122,20 +122,22 @@ What it does **not** cover:
   refused 503.
 - **oidc / ldap sessions** belong to the identity provider; disabling the person there is the bank's step.
 
-**Removed roles reach every service at once (owner Q-c).** Each service keeps a short-lived copy of who holds
-which role (`helix.rbac.cache-ttl-seconds`). After an approval that removes a role (every LEAVER, and a MOVER
-whose roles lose one) has committed, config-service tells each of the eight services (counterparty,
+**Removed roles and moved org units reach every service at once (owner Q-c).** Each service keeps a short-lived
+copy of who holds which role and which org unit (`helix.rbac.cache-ttl-seconds`). After an approval that removes a
+role (every LEAVER, and a MOVER whose roles lose one) or moves the org unit (a MOVER whose `orgUnit` changes in any
+way) has committed, config-service tells each of the eight services (counterparty,
 origination, risk, decision, portfolio, copilot, limits, workflow, at their `*_SERVICE_URL`) to drop that copy
 (`POST /api/governance/rbac/cache/invalidate`). The approval answer states each service's outcome as
-`rbacCachePush` (PUSHED, or FAILED with the reason). A service that could not be told is logged and stamped
-`USER_CHANGE_RBAC_PUSH_FAILED` on config's audit trail with the service and the reason; the approval still
-stands, and that service keeps the old roles until its own cache life ends. Example: a credit officer is moved
+`rbacCachePush` (PUSHED, or FAILED with the reason; with a moved unit it also names `orgUnit` before and after). A
+service that could not be told is logged and stamped `USER_CHANGE_RBAC_PUSH_FAILED` on config's audit trail with the
+service and the reason; the approval still stands, and that service keeps the old roles and unit until its own cache
+life ends. Example: a credit officer is moved
 back to analyst while workflow-service is restarting; the answer lists workflow-service FAILED, and for at
 most one cache life workflow still treats them as a credit officer. Under oidc / ldap the push is not delivered:
 each service asks a bearer on its governance endpoints and the push carries none, so the answer lists every service
-FAILED and a removed role takes effect at each service's own cache life (`helix.rbac.cache-ttl-seconds`, 5 s by
-default). The push is decided by roles only: a MOVER that keeps the roles and only narrows the org unit pushes
-nothing, since no service reads an org unit for access today (handoff Q-c).
+FAILED and a removed role or moved unit takes effect at each service's own cache life (`helix.rbac.cache-ttl-seconds`,
+5 s by default). A MOVER that keeps the roles and only narrows the org unit is pushed too: a unit-scoped read (U3
+lane b) takes the reader's unit from that cache, so a service must not keep reading the wider unit (handoff Q-c, ND3).
 
 ## 5. Leaver blockers and their sources
 
