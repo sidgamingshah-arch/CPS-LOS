@@ -196,8 +196,8 @@ The brief's D1–D12 stand as written, with D5 sharpened in round 2. Added or sh
 - an image declared as a PDF is analysed as an image;
 - (round 2) bytes carrying an image magic and the PDF magic get the PDF findings the cut gave them, plus
   `IMG_EMBEDDED_PDF` WARN and `checks.tamper.pdf {coverage}` beside the image's `{coverage, summary}`; (round 4) every
-  image declared a PDF is read by PdfForensics, its findings added where PDFBox reads the bytes or it finds PDF structure (an
-  object, or a `%PDF-` / `%FDF-` header; round 5) — the cut read every declared PDF with PdfForensics; this restores
+  image declared a PDF is read by PdfForensics, its findings added where PDFBox reads at least one page of the bytes or it finds
+  PDF structure (an object, or a `%PDF-` / `%FDF-` header; round 5) — the cut read every declared PDF with PdfForensics; this restores
   that reach wherever the platform reads the bytes as a PDF;
 - (round 2) a JPEG ending in a Samsung SEF trailer that tiles exactly no longer reads `IMG_DATA_AFTER_END`
   (`trailerDeclaredBy` `SAMSUNG_SEF`, `MPF+SAMSUNG_SEF` or `XMP_CONTAINER+SAMSUNG_SEF`);
@@ -428,9 +428,9 @@ The frontend was not re-run in round 2: no frontend file changed since round 1 (
 - **u5f-forensics-3** (the container and motion-photo accounting trust one self-declared number): the brief
   prescribes that rule (`u5-brief-f.md:278`); a magic check on the payload would not stop a forger who can write an
   XMP attribute; and the polyglot evasion it names is closed by u5f-forensics-1, which runs PdfForensics whatever the
-  trailer accounting says — on the round-4 condition (`DocumentText.isPdf`, the test that sends bytes to PDFBox):
-  `%PDF-` in the first 1024 bytes, or any file declared a PDF, header or none, kept where PdfForensics finds PDF
-  structure. A PDF hidden in a declared trailer of a file declared an image is not read as a PDF by PDFBox anywhere in
+  trailer accounting says — on the round-5 condition (`DocumentText.isPdf`, the test that sends bytes to PDFBox):
+  `%PDF-` in the first 1024 bytes, or any file declared a PDF, header or none, kept where PDFBox reads at least one
+  page of it or PdfForensics finds PDF structure. A PDF hidden in a declared trailer of a file declared an image is not read as a PDF by PDFBox anywhere in
   the platform either (origination's `kind()` and `DocumentText` choose PDFBox only by the declaration or the leading
   magic), so nothing reads it as a statement.
 - **u5f-propensity-2** (every raw TAKEN row is an approach; one application can be linked to many TAKEN rows): the
@@ -596,3 +596,59 @@ The final jars were rebuilt clean after the driver.
 ### 13.5 Left for the owner
 
 Nothing in round 5 needed an approval that was not available. Q-f2 and Q-f7 to Q-f11 are unchanged.
+
+## 14. Round 6
+
+The integrator's round-6 review (READY_WITH_FOLLOWUPS at `f23b936` for its code): an auditable record of the round-5
+runs, and NEW-R5-1 (text). Product/base was not merged in.
+
+### 14.1 The round-5 runs, as they happened
+
+All five ran in this session, but on round 5 only their closing lines were read back (through `grep`), and no log was
+committed, so the branch could not show them. What the session's scratch files and printed lines give:
+
+| Run (§13) | Ran on | When (UTC) | Closing line as printed then |
+|---|---|---|---|
+| Clean reactor build (`-q`) and javap | the uncommitted tree that became `3ca7955` (no code change between) | build log written 01:57:19 | `build=0`; javap `static boolean pdfboxRead(com.helix.common.dms.DocumentText$Pages);` |
+| `--selftest`, `e2e_image_forensics`, `e2e_document_integrity` | the same tree | 01:57–01:59 | `0` FAIL lines; `== e2e_image_forensics: 245 passed, 0 failed ==`; `== e2e_document_integrity: 68 passed, 0 failed ==` |
+| Q5a, Q5b (driver) | `3ca7955` | finished 02:00:35 (driver log mtime) | `243 passed, 2 failed` / `244 passed, 1 failed`, `git diff --quiet` 0 each |
+| Final rebuild + suites | `3ca7955` | build log written 02:00:40 | `245 passed, 0 failed` / `68 passed, 0 failed` |
+
+The round-5 selftest was counted then only as "0 FAIL lines" (its PASS count, 52, comes from round 4's count on the
+same selftest). No round-5 run is unaccounted for, but because those logs are not on the branch, every one was run
+again for round 6 with full logs committed (§14.2). Nothing is marked NOT RUN.
+
+### 14.2 Round-6 runs, logs committed
+
+All on `20a92d5` (the round-6 text commit; `commit.txt` holds the full id), logs in
+`regression-reports/20261226T-u5f-round6/`:
+
+| Run | Log | When (UTC) | Closing line |
+|---|---|---|---|
+| `mvn -DskipTests -Dmaven.compiler.release=21 clean package` | `build.log` | finished 02:56:49 | `[INFO] BUILD SUCCESS`, `[INFO] Finished at: 2026-12-26T02:56:49Z` |
+| javap (CLAUDE.md recipe, origination-service.jar) | `javap.log` | 02:56:49 | `static boolean pdfboxRead(com.helix.common.dms.DocumentText$Pages);` and `static boolean pdfStructure(com.helix.common.dms.integrity.PdfForensics$Report, byte[]);` |
+| `e2e_image_forensics --selftest` | `selftest.log` | 02:56 | 52 PASS lines, 0 FAIL lines, `exit 0` |
+| `e2e_image_forensics` | `e2e_image_forensics.log` | 02:56:55–02:57:22 | `== e2e_image_forensics: 245 passed, 0 failed ==` |
+| `e2e_document_integrity` | `e2e_document_integrity.log` | 02:57:22–02:57:49 | `== e2e_document_integrity: 68 passed, 0 failed ==` |
+| Q5a, Q5b (the §10.2 driver) | `mutations.log`, `mutations-result.json` | 02:57:54–02:59:19 | Q5a `== e2e_image_forensics: 243 passed, 2 failed ==` (nul_js_png, big_js_png as statement.pdf); Q5b `== e2e_image_forensics: 244 passed, 1 failed ==` (jpeg_as_pdf); `git diff --quiet after revert: 0` each |
+| Rebuild after the driver | `build-after-mutations.log` | finished 02:59:52 | `[INFO] BUILD SUCCESS` |
+
+The premise prints, from `e2e_image_forensics.log`:
+
+> `premise nul_js_png as statement.pdf: origination extractionMethod PDFBOX, text holds the DSCR line: True; integrity textMethod PDFBOX, textNote None`
+>
+> `premise big_js_png as statement.pdf: origination extractionMethod PDFBOX, text holds the DSCR line: True; integrity textMethod PDFBOX, textNote None`
+
+Every result equals §13's, so neither the code nor §13 changes. (The two build logs had the JVM's one-line "Picked up JAVA_TOOL_OPTIONS / _JAVA_OPTIONS" echo of
+this sandbox's proxy settings removed before commit; nothing else was edited in any log.)
+
+### 14.3 NEW-R5-1 (`20a92d5`, text only)
+
+"With at least one page" is now in the javadoc item (`DocumentIntegrityService.java:46`), G's docstring, D9 and the
+FEATURE-COVERAGE E1 row; §10.5 states the round-5 condition ("kept where PDFBox reads at least one page of it or
+PdfForensics finds PDF structure"). A PDF PDFBox loads with no page (`/Kids [] /Count 0`) keeps only `pdfStructure`'s
+arm, as §13.1 intends.
+
+### 14.4 Left for the owner
+
+Nothing in round 6 needed an approval that was not available. Q-f2 and Q-f7 to Q-f11 are unchanged.

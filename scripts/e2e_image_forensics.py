@@ -41,8 +41,8 @@ What is asserted:
      is declared a PDF: as statement.pdf the same codes; as photo.png no PDF_ code. A declared PDF is read by
      PdfForensics whatever its header (PDFBox loads one leniently): a PNG chunk with an %FDF- header, and a PDF body
      with no header past byte 1024, read the same codes as statement.pdf, nothing as photo.png; a JPEG named .pdf holds
-     no PDF structure and PDFBox reads no page of it, so no IMG_EMBEDDED_PDF and no tamper.pdf. Where PDFBox reads the
-     bytes the findings stand though PdfForensics sees no object: a headerless JavaScript-OpenAction PDF with NUL
+     no PDF structure and PDFBox reads no page of it, so no IMG_EMBEDDED_PDF and no tamper.pdf. Where PDFBox reads at
+     least one page of the bytes the findings stand though PdfForensics sees no object: a headerless JavaScript-OpenAction PDF with NUL
      between its object tokens, and one numbered from 10000001, read PDF_ACTIVE_CONTENT WARN + IMG_EMBEDDED_PDF as
      statement.pdf (textMethod PDFBOX, no note), nothing as photo.png.
   H. Privacy and entities: GPS (its degrees in no decimal or DMS form), artist, body / lens serial, author never leave

@@ -43,8 +43,8 @@ import java.util.stream.Collectors;
  *       editor software, capture / modification dates, data after the image end the file does not declare, PNG CRC
  *       and chunk-order anomalies and a declared type that names another format (chosen by the bytes' magic; an
  *       image whose bytes carry the PDF magic in their first 1024 bytes, or that is declared a PDF, is read by
- *       PdfForensics too, and where PDFBox reads the bytes as a PDF or PdfForensics finds PDF structure is checked as
- *       a PDF as well, {@code IMG_EMBEDDED_PDF}).</li>
+ *       PdfForensics too, and where PDFBox reads at least one page of it or PdfForensics finds PDF structure is
+ *       checked as a PDF as well, {@code IMG_EMBEDDED_PDF}).</li>
  *   <li><b>CA-certificate verification</b> ({@link CertificateCheck}): the UDIN, and the provider's answer — NOT
  *       VERIFIED when there is no provider.</li>
  *   <li><b>Validity / expiry</b> ({@link ValidityCheck}, the governed {@code DOCUMENT_VALIDITY_RULE} master).</li>
