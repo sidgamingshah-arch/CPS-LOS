@@ -488,6 +488,11 @@ def fixtures(canary_base="http://127.0.0.1:9"):
     f["private_png"] = png(before=[text("Author", "Example Author Name")])
     # G. a polyglot: a valid PNG whose ancillary chunk holds a doctored PDF (the %PDF- magic sits at byte 41)
     f["polyglot_png"] = png(before=[chunk(b"pdFx", whiteout_pdf())])
+    # ...and with the PDF deeper than the first 1024 bytes: a PNG text chunk first, a JPEG comment, a motion trailer
+    f["deep_pdf_png"] = png(before=[text("Comment", "x" * 1100), chunk(b"pdFx", whiteout_pdf())])
+    f["deep_pdf_jpeg"] = jpeg([seg(0xFE, b"x" * 1100 + b"\n" + whiteout_pdf())])
+    pdf_tail = whiteout_pdf()
+    f["motion_pdf_jpeg"] = jpeg([seg(0xFE, b"y" * 1100), xmp_app1(xmp_packet('', motion_ns % len(pdf_tail)))], tail=pdf_tail)
     # M. quantisation tables
     f["q75_device_jpeg"] = jpeg([camera_exif()], dqt=dqt_standard(75))
     f["q75_plain_jpeg"] = jpeg([exif_app1(ifd0=[asc(0x0131, "Ver.1.00"), asc(0x0132, "2025:03:01 10:00:00")])],
@@ -504,6 +509,11 @@ def fixtures(canary_base="http://127.0.0.1:9"):
     f["budget_png"] = png(before=[text("Software", "S" * 400)]
                           + [text(("K%02d" % i) + "k" * 76, "v") for i in range(30)]
                           + [chunk(("q%sq" % (chr(97 + i // 26) + chr(97 + i % 26))).encode(), b"x") for i in range(30)])
+    # ...and a polyglot of it (the pdFx chunk first, so %PDF- sits at byte 41 and the stored map also carries "pdf"),
+    # tuned so that a cap measuring {coverage, summary} alone (the round-2 rule) stores exactly 1400 characters
+    f["budget_pdf_png"] = png(before=[chunk(b"pdFx", whiteout_pdf()), text("Software", "S" * 400)]
+                              + [text(("K%02d" % i) + "k" * 69, "v") for i in range(30)]
+                              + [chunk(("q%sq" % (chr(97 + i // 26) + chr(97 + i % 26))).encode(), b"x") for i in range(30)])
     return f
 
 
@@ -852,6 +862,12 @@ def run(stack, canary):
     check("many long keywords, chunk types and a long Software: summaryTruncated true, tamper still < 1400, the format and "
           "the Software kept cut to 160 characters", summary(rep).get("summaryTruncated") is True and len(compact(t)) < 1400
           and summary(rep).get("format") == "PNG" and summary(rep).get("software") == "S" * 160, compact(t)[:300])
+    rep, _ = up(ctx, "budget_pdf_png", fx["budget_pdf_png"], "budget_pdf.png", "image/png")
+    t = tamper(rep) or {}
+    print(f"   budget_pdf_png: stored tamper map {len(compact(t))} characters")
+    check("the same budget with a PDF in the image: the map AS STORED (pdf and summaryTruncated included) is under 1400",
+          len(compact(t)) < 1400 and isinstance(t.get("pdf"), dict) and summary(rep).get("summaryTruncated") is True,
+          f"{len(compact(t))} {compact(t)[:200]}")
 
     for key, anomaly in (("plte_after_png", "PLTE_AFTER_IDAT"), ("dup_ihdr_png", "DUPLICATE_IHDR")):
         rep, _ = up(ctx, key, fx[key], key + ".png", "image/png")
@@ -908,6 +924,21 @@ def run(stack, canary):
               (finding(rep, "PDF_TEXT_OVER_WHITEOUT") or {}).get("severity") == "WARN" and fe.get("severity") == "WARN"
               and fe.get("blocking") is False and rep.get("status") == "FINDINGS_OPEN"
               and summary(rep).get("format") == "PNG" and isinstance((tamper(rep) or {}).get("pdf"), dict), compact(rep)[:500])
+    for key in ("deep_pdf_png", "deep_pdf_jpeg", "motion_pdf_jpeg"):
+        at = fx[key].find(b"%PDF-")
+        check(f"{key}: the PDF magic sits past the first 1024 bytes (at byte {at})", at > 1024, str(at))
+        rep, _ = up(ctx, key + "_as_pdf", fx[key], "statement.pdf", "application/pdf")
+        fe = finding(rep, "IMG_EMBEDDED_PDF") or {}
+        check(f"{key} as statement.pdf: declared a PDF, the PDF anywhere in it is checked — PDF_TEXT_OVER_WHITEOUT WARN and "
+              "IMG_EMBEDDED_PDF WARN (not blocking), FINDINGS_OPEN, tamper.pdf stated",
+              (finding(rep, "PDF_TEXT_OVER_WHITEOUT") or {}).get("severity") == "WARN" and fe.get("severity") == "WARN"
+              and fe.get("blocking") is False and rep.get("status") == "FINDINGS_OPEN"
+              and isinstance((tamper(rep) or {}).get("pdf"), dict), compact(rep)[:500])
+    for key in ("deep_pdf_png",):
+        rep, _ = up(ctx, key + "_as_png", fx[key], "photo.png", "image/png")
+        check(f"{key} as photo.png: not declared a PDF and no magic in the first 1024 bytes — no PDF_ code, no "
+              "IMG_EMBEDDED_PDF, no tamper.pdf", not [c for c in codes(rep) if str(c).startswith("PDF_")]
+              and finding(rep, "IMG_EMBEDDED_PDF") is None and "pdf" not in (tamper(rep) or {}), compact(rep)[:400])
     rep, _ = up(ctx, "png_octet", fx["clean_png"], "upload", "application/octet-stream")
     check("a PNG as application/octet-stream with no extension: no mismatch, analysed as a PNG",
           not img_codes(rep) and summary(rep).get("format") == "PNG", compact(rep)[:300])

@@ -46,6 +46,27 @@ public final class DocumentText {
         return ct.contains("pdf") || name.endsWith(".pdf") || startsWithPdfMagic(bytes);
     }
 
+    /**
+     * True when the bytes carry a PDF the platform reads as one: the {@code %PDF-} magic in the first 1024 bytes, or —
+     * for a file declared a PDF by name or content type — the magic anywhere in the bytes (a declared PDF goes to
+     * PDFBox, whose header scan accepts a header after other bytes). Used by the integrity check for an image whose
+     * bytes also hold a PDF (U5 lane f).
+     */
+    public static boolean carriesPdf(String fileName, String contentType, byte[] bytes) {
+        if (startsWithPdfMagic(bytes)) return true;
+        String name = fileName == null ? "" : fileName.toLowerCase(Locale.ROOT);
+        String ct = contentType == null ? "" : contentType.toLowerCase(Locale.ROOT);
+        return (ct.contains("pdf") || name.endsWith(".pdf")) && containsPdfMagic(bytes);
+    }
+
+    private static boolean containsPdfMagic(byte[] b) {
+        if (b == null) return false;
+        for (int i = 0; i + 5 <= b.length; i++) {
+            if (b[i] == '%' && b[i + 1] == 'P' && b[i + 2] == 'D' && b[i + 3] == 'F' && b[i + 4] == '-') return true;
+        }
+        return false;
+    }
+
     static boolean startsWithPdfMagic(byte[] b) {
         if (b == null || b.length < 5) return false;
         int lim = Math.min(b.length - 5, 1024);

@@ -149,20 +149,26 @@ public class DocumentIntegrityService {
                 // U5 lane f: the bytes' magic decides first — a JPEG / PNG is read as an image whatever it is declared
                 ImageForensics.Format img = ImageForensics.detect(content);
                 if (img != null) {
-                    ImageForensics.Report f = ImageForensics.analyse(content, doc.getFilename(), doc.getContentType());
+                    // bytes that also carry a PDF the platform reads as one (PDFBox) are checked as one too: the magic
+                    // in the first 1024 bytes, or anywhere when the file is declared a PDF (DocumentText.carriesPdf)
+                    Map<String, Object> extra = new LinkedHashMap<>();
+                    PdfForensics.Report p = null;
+                    if (DocumentText.carriesPdf(doc.getFilename(), doc.getContentType(), content)) {
+                        p = PdfForensics.analyse(content);
+                        extra.put("pdf", Map.of("coverage", p.coverage()));
+                    }
+                    ImageForensics.Report f = ImageForensics.analyse(content, doc.getFilename(), doc.getContentType(), extra);
                     drafts.addAll(f.findings());
-                    Map<String, Object> t = new LinkedHashMap<>();
-                    t.put("coverage", f.coverage());
-                    t.put("summary", f.summary());
-                    // bytes that also carry the PDF magic are read as a PDF elsewhere (PDFBox): check them as one too
-                    if (DocumentText.isPdf(null, null, content)) {
-                        PdfForensics.Report p = PdfForensics.analyse(content);
+                    if (p != null) {
                         drafts.addAll(p.findings());
                         drafts.add(IntegrityFindingDraft.of("TAMPER", "IMG_EMBEDDED_PDF", "WARN",
                                 "The image also carries a PDF the platform reads as one: it was checked as both",
                                 new LinkedHashMap<>(Map.of("imageFormat", img.name(), "pdfCoverage", p.coverage()))));
-                        t.put("pdf", Map.of("coverage", p.coverage()));
                     }
+                    Map<String, Object> t = new LinkedHashMap<>();
+                    t.put("coverage", f.coverage());
+                    t.put("summary", f.summary());
+                    t.putAll(extra);
                     checks.put("tamper", t);
                 } else if (DocumentText.isPdf(doc.getFilename(), doc.getContentType(), content)) {
                     PdfForensics.Report f = PdfForensics.analyse(content);

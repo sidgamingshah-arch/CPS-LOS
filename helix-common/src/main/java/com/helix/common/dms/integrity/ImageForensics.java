@@ -152,6 +152,14 @@ public final class ImageForensics {
 
     /** Analyse an image. Never throws; a non-image (by its bytes) is NOT_APPLICABLE. */
     public static Report analyse(byte[] bytes, String filename, String contentType) {
+        return analyse(bytes, filename, contentType, Map.of());
+    }
+
+    /**
+     * As {@link #analyse(byte[], String, String)}, the summary capped so that the map as it is stored —
+     * {@code {coverage, summary, ...extra}}, {@code summaryTruncated} included — stays under {@link #TAMPER_BUDGET}.
+     */
+    public static Report analyse(byte[] bytes, String filename, String contentType, Map<String, Object> extra) {
         Format format = detect(bytes);
         if (format == null) return new Report(List.of(), new LinkedHashMap<>(), "NOT_APPLICABLE");
         Facts f = new Facts(format, bytes.length);
@@ -179,7 +187,7 @@ public final class ImageForensics {
         IntegrityFindingDraft mismatch = typeMismatch(format, filename, contentType);
         if (mismatch != null) out.add(mismatch);
         Map<String, Object> summary = summary(f, !"INCOMPLETE".equals(coverage));
-        fitBudget(coverage, summary, f.perFormat.keySet());
+        fitBudget(coverage, summary, f.perFormat.keySet(), extra == null ? Map.of() : extra);
         return new Report(out, summary, coverage);
     }
 
@@ -950,25 +958,33 @@ public final class ImageForensics {
         return s;
     }
 
-    /** Drop the per-format keys, last first, until {@code {coverage, summary}} fits {@link #TAMPER_BUDGET}. */
-    private static void fitBudget(String coverage, Map<String, Object> summary, Set<String> perFormat) {
+    /**
+     * Drop the per-format keys, last first, until the stored map {@code {coverage, summary, ...extra}} — measured with
+     * {@code summaryTruncated} in it — fits {@link #TAMPER_BUDGET}.
+     */
+    private static void fitBudget(String coverage, Map<String, Object> summary, Set<String> perFormat,
+                                  Map<String, Object> extra) {
         List<String> droppable = new ArrayList<>(perFormat);
         // then the optional common keys, least useful first
         droppable.addAll(0, List.of("modifyDate", "captureDate", "creatorTool", "software", "notInspected", "personalFieldsPresent"));
         boolean truncated = false;
-        while (size(coverage, summary, truncated) >= TAMPER_BUDGET && !droppable.isEmpty()) {
+        while (size(coverage, summary, extra) >= TAMPER_BUDGET && !droppable.isEmpty()) {
             String k = droppable.remove(droppable.size() - 1);
             if (summary.remove(k) != null) truncated = true;
         }
         if (truncated) summary.put("summaryTruncated", true);
     }
 
-    private static int size(String coverage, Map<String, Object> summary, boolean truncated) {
+    /** The stored map's length, with {@code summaryTruncated} counted whether or not it is set yet. */
+    private static int size(String coverage, Map<String, Object> summary, Map<String, Object> extra) {
+        Map<String, Object> s = new LinkedHashMap<>(summary);
+        s.put("summaryTruncated", true);
         Map<String, Object> t = new LinkedHashMap<>();
         t.put("coverage", coverage);
-        t.put("summary", summary);
+        t.put("summary", s);
+        t.putAll(extra);
         try {
-            return JSON.writeValueAsString(t).length() + (truncated ? 0 : 25);
+            return JSON.writeValueAsString(t).length();
         } catch (JsonProcessingException e) {
             return Integer.MAX_VALUE;
         }
