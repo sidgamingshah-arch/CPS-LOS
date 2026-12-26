@@ -114,7 +114,9 @@ Every file written is under `client/bdb/**`. Both guards exit 0 on every commit,
 | `27c15e0` | round 2: merged-tip counts in this handoff |
 | `14fe556` | the authoring week merged into `client/bdb` at `c6b342a` (the forward merge of `product/base` `3c0195e4`) |
 | `a0bcc5f` | forward merge of `product/base` `18633f70` (`3c0195e4..18633f70`), no conflict |
-| (this one) | the row above and the section "Forward merge of product/base `18633f70`" |
+| `7e9b4c3` | the row above and the section "Forward merge of product/base `18633f70`" |
+| `2e0fad5` | forward merge of `product/base` `d9b35f06` (`18633f70..d9b35f06`), no conflict |
+| (this one) | the row above and the section "Forward merge of product/base `d9b35f06`" |
 
 ## Verification
 
@@ -279,3 +281,21 @@ The integrator reviewed `87dbdb89`, with an adversarial verifier per area. There
 - `mvn -q -DskipTests -Dmaven.compiler.release=21 clean package`: exit 0. Frontend `npm ci`, `tsc --noEmit`, `npm run build`: exit 0, and every `*:selftest` passes.
 - Generated files: the HTTP client inventory is up to date, and `build_sbom.py --skip-maven` changed only the AI-BOM's wall-clock `generatedAt`, which was not committed.
 - Not run here: `e2e_bdb_overlay` and the full regression on the merged tip.
+
+## Forward merge of product/base `d9b35f06`
+
+**`2e0fad5`** merges `product/base` `d9b35f06` into `client/bdb` `7e9b4c3`. None of `18633f70..d9b35f06` was recorded here before (`a0bcc5f` brought `18633f70`):
+- `18633f70..a9113aa4`: batch 3 (U5 lane a; the round-3 and round-4 deltas of U3 lane c and U4 lanes b-f; U5 lane e), the integrator's commits after it, and the batch-3 report (at `c0312012`: 280 suites, 24,504 passed, 0 failed).
+- `a9113aa4..e4b03bcd`: batch 4 (the last U4 lane e and f merges; U5 lanes a and f through round 6), merged into batch 5 at `70e0165a`; the batch-4 report (at `a64e9488`: 281 suites, 24,834 passed, 0 failed).
+- the rest up to `d9b35f06`: batch 5 (the doors that outlast the default gateway route moved to the `-long` routes; U5 lanes a and f round 7; docs, the held roadmap) and its two regressions at `a403edd0` (281 / 281 suites, 24,838 passed, 0 failed; the gating run 280 / 281, its one failure the intermittent `e2e_module_failover` FinExtract drill timing, MH-4, 244 / 0 re-run alone).
+
+**Conflicts: none.** No file under `client/bdb/**` changed in the range, and the tree outside it equals `product/base` `d9b35f06` (`git diff d9b35f06 HEAD -- . ':!client/bdb'` is empty). The overlay tooling (`apply_overlay.py`, `e2e_overlay_applier.py`, `check_overlay_thin.py`, `check_client_content.py`, `docs/OVERLAYS.md`, the CI workflow) is unchanged; `run_regression.py` changed only in its `SUITES` list (three new suites, four descriptions), its client hook untouched. `overlay/content/islamic-finance.json` still equals base's `config/jurisdiction-packs/BH-CBB/islamic-finance.json` (sha256 `18abf11610b47706`), so the R3 risk needs no decision this time. Base changed two sources of the verbatim copies (`docs/PRODUCT-ROADMAP.md`, `docs/handoff/lane-a.md`); the copies stay at `aa72df5f` by design.
+
+**On `2e0fad5`:**
+- `check_client_content --ref client/bdb`: 0 hits. `check_overlay_thin --ref client/bdb --base d9b35f06`: 32 paths, 0 problems. Both selftests PASS.
+- `check_migration_parity`, `check_pinned_supply_chain`, `check_http_client_timeouts`, `py_compile scripts/*.py client/bdb/suites/*.py`: OK. `check_iso_controls`: 93 + 38 controls, 0 problems. `check_deploy_templates`: 38 checks, 0 findings.
+- `run_regression.py --list`: 282 suites (281 base), no duplicate, `e2e_bdb_overlay` 281st, `e2e_lifecycle_rekyc` last.
+- `apply_overlay --validate`: valid (54 steps). `perf_load_suite --selftest --targets client/bdb/perf-targets.json`: PASS.
+- `mvn -q -DskipTests -Dmaven.compiler.release=21 clean package`: exit 0. Frontend `npm ci`, `tsc --noEmit`, `npm run build`: exit 0, and all ten `*:selftest` pass.
+- Generated files: the HTTP client inventory is up to date, and `build_sbom.py --skip-maven` changed only the AI-BOM's wall-clock `generatedAt`, which was not committed.
+- The full regression, `e2e_bdb_overlay` included, follows on this tip.
