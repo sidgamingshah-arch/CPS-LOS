@@ -9,7 +9,9 @@ byte-identical at the end.
 
 Proves:
   A. the gates: reads need access-report-read (no X-Actor 400, an RM 403); a proposal needs user-admin-propose (no
-     X-Actor 400, an RM 403, a service / AI principal 403, the person the change is about 403);
+     X-Actor 400, an RM 403, a service / AI principal 403, the person the change is about 403); batch 3: the lane's
+     own reader system.user-admin is refused every write by name (READ_ONLY_PRINCIPAL), on config-service too,
+     which has no role directory;
   B. the joiner: every refusal (key shape, a service key, powerbi.reader / system.report-reader NOT_A_PERSON_KEY, a
      principalKind field, unknown fields, no / unknown / non-person roles, an unknown org unit, an unknown or circular
      supervisor, PERSON_EXISTS, USERNAME_TAKEN, a short reason); one PENDING change per person; the proposer cannot
@@ -444,6 +446,18 @@ check("A7b' an apiclient.* name is refused before the act (the gateway 401s a cl
       st in (401, 403), (st, msg(b)))
 st, b = propose(body, actor=f"apiclient.{P}", base=os.environ.get("HELIX_CONFIG_URL", "http://localhost:8081"))
 check("A7b'' sent to config-service directly, an apiclient.* name is 403", st == 403, (st, msg(b)))
+# Batch 3: system.user-admin is on ReadOnlyPrincipalGuard's default name list. config-service has no role directory, so
+# the name list is the only read-only check there: before batch 3 this write reached the user-admin gate (a different
+# 403), now the guard refuses it before any controller runs, through the gateway and sent directly alike.
+st, b = propose(body, actor="system.user-admin")
+check("A7e system.user-admin cannot write: READ_ONLY_PRINCIPAL by name, before the user-admin gate",
+      refused(st, b, 403, "READ_ONLY_PRINCIPAL"), (st, msg(b)))
+st, b = propose(body, actor="system.user-admin", base=os.environ.get("HELIX_CONFIG_URL", "http://localhost:8081"))
+check("A7e' sent to config-service directly, system.user-admin is READ_ONLY_PRINCIPAL too",
+      refused(st, b, 403, "READ_ONLY_PRINCIPAL"), (st, msg(b)))
+st, b, _ = call("GET", "/config/api/masters/ACTOR_ROLE/system.user-admin", actor="system.user-admin")
+check("A7e'' its reads are not touched by the guard (a GET is never refused READ_ONLY_PRINCIPAL)",
+      not refused(st, b, 403, "READ_ONLY_PRINCIPAL"), (st, msg(b)))
 st, b, _ = call("GET", U, actor="compliance.officer")
 check("A7c compliance reads the people", st == 200, (st, msg(b)))
 st, b = propose(body, actor="compliance.officer")
