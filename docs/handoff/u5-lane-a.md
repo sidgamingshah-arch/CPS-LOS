@@ -1,9 +1,9 @@
 # U5 lane a: module high availability (handoff)
 
 Branch `claude/ubi-u5-a-module-ha`, cut `80885914c1bf5ffd876694b0dc70fb57743a67e4`, with `origin/product/base` merged at
-`d94c71d7` (round 1) and again at `6dd3a81b` (round 2, `b35f464`; no conflict, the cut an ancestor). The brief is
+`d94c71d7` (round 1) and again at `6dd3a81b` (round 2, `2a79fc5`; no conflict, the cut an ancestor). The brief is
 `docs/handoff/u5-brief-a.md` under `docs/handoff/u5-brief-common.md`. Round 2 (the integration review's findings,
-their fixes and proofs, and the final regression) is §10.
+their fixes and proofs, and the final regression) is §10; round 3 (six small follow-ups, no merge) is §11.
 
 **In one paragraph.** A built-in module (FinExtract, AI CAM, Auto-scoring) can now run as two copies on ONE store
 under ONE lock: the active copy holds the guard's lock and serves, and the standby copy waits on the lock with no
@@ -50,9 +50,13 @@ Section 5 of the drill checks that the images, `deploy/aws` and `deploy/k8s` sta
 | `6395997` | round 2: count as in doubt only what may have been applied (u5a-tests-3) |
 | `e80c0f6` | round 2: a lock file the standby cannot open or write exits 71 in one line (u5a-deploy-docs-6) |
 | `4c6aade` | round 2: operator guide and override corrections (u5a-guard-front-2, -deploy-docs-2/3/4/7/9, -tests-6) |
-| `b35f464` | merge product/base at `6dd3a81b` |
+| `2a79fc5` | merge product/base at `6dd3a81b` |
+| `ec7ba03` | round 2 handoff text in §1, §2, §5, §6, §7 and §9 |
 | `398f319` | round 2 handoff §10 (the final regression ran at this commit) |
-| (this) | the round-2 regression report and its counts |
+| `d06b764` | the round-2 regression report and its counts |
+| `5a556b6` | round 3: reset a slow body's upstream request; the 408 says whether anything was sent (N1, N6) |
+| `9d12a18` | round 3: HA off is all modules or none; the slow-sender slot residual (N2, N3) |
+| (this) | round 3: handoff §11, decision 15, the §2 rows and anchors (N3, N4, N5) |
 
 ## 3. Migrations
 
@@ -192,8 +196,10 @@ fallback. The owner question is §8 Q2.
 15. A refused request's body is drained at most 1 MiB and 2 s IN TOTAL from the start of the drain, then the
     connection closes (round 2; round 1 bounded each receive only). A relayed body must keep up `--body-min-rate`
     (1024 bytes a second) after `--body-grace` (30 s), else 408 `MODULE_FRONT_BODY_TOO_SLOW` with the instance's
-    request closed unfinished: a rate, not a whole-body deadline, so a legitimate slow upload through the gateway is
-    never cut while a trickle cannot hold the slots.
+    connection reset before the body ended (round 3; round 2 closed it, which handed the instance a short body): a
+    rate, not a whole-body deadline, so a legitimate slow upload through the gateway is never cut. The residual
+    (round 3): a sender at or just above the minimum rate holds a slot up to the gateway's 300 s module-route
+    timeout, so 64 such senders hold every slot and every other caller gets 503 `MODULE_FRONT_BUSY`.
 16. The AI CAM drill cut first (brief: tier 3 is the first cut).
 17. The two-serving refusal is latched until all but one backend have failed `fall` probes in a row (round 2).
 18. FinExtract's front runs `--fall 5` in the override; the front's default `--fall` stays 2 and no probe-timeout flag
@@ -212,7 +218,7 @@ fallback. The owner question is §8 Q2.
   - `PRAGMA integrity_check` is `ok` on every SQLite file under the store.
 
   The section must be re-run after U4 lane f merges (`u5-brief-a.md:148`: `modules/ai-cam/**` is that lane's this
-  week). The AI CAM anchors it will read: `modules/ai-cam/run_stack.py`'s spawn of the ten services (their ports from
+  week). The AI CAM anchors it will read: `modules/ai-cam/scripts/run_stack.py`'s spawn of the ten services (their ports from
   the `CAM_*_PORT` variables) and `docker/Dockerfile.aicam:72`, which generates `$CAM_DATA_DIR/.jwt-secret` on the
   store once, after the guard holds the lock.
 - Follow-ups from the review: a cap on idle client connections (one thread each up to the read timeout); no chunked answer to an HTTP/1.0 client; an assertion of the stale-round refusal and the round deadline (a stub whose health endpoint hangs); Proxy-Authorization / Trailer and the response-side forwarding headers in §1d; a GET not retried; streaming proven (not only the sha256); the guard's default settle and state path; SIGINT in standby; the history append failure path.
@@ -365,3 +371,39 @@ against the report's 54); every other suite's count is identical. No suite was r
 afterwards.
 
 **Nothing is left for the owner's approval** in round 2: no step needed one.
+
+## 11. Round 3 — integration review
+
+Round 2 was verified READY_WITH_FOLLOWUPS at `d06b764e`. Round 3 pushes six small items as new commits; product/base
+was NOT merged into the branch and the full regression was not re-run (the integrator runs it at merge).
+
+| Item | Change | Proof |
+|---|---|---|
+| N1 (low): a body cut for falling below `--body-min-rate` closed the instance's connection with a FIN, so an instance reading Content-Length bytes (Auto-scoring's `raw_body`) got a short read and could keep a truncated document; the round-2 case accepted that (`len < 10000`) | before the close the front sets `SO_LINGER` 0 (`struct` imported): the instance's read fails with a reset and it applies nothing. "reset" in the docstring, the comment at the close and the guide's 408 row; decision 15 updated | §1i3: the stub records no request for `/api/trickle` (on either copy), and the 408 says the front reset its request. Mutation m33 (the `SO_LINGER` line dropped): caught, the stub recorded the 5 bytes it got (`[5]`) |
+| N6 (nit): the 408 always said the instance "received an incomplete request", also when the slow part was a chunked body's first size line, read before the front connects | `too_slow(f, sent)`: before the connect "nothing was sent to the instance"; after it "the front reset its request to the instance before the body ended". The guide's caller paragraph adds the 504 `MODULE_TIMEOUT` of a connect to the selected copy that times out in the gap ("nothing was sent to it") | §1i3, on the slow-body front: a chunked POST whose size line trickles is 408 with the not-sent wording and no "reset"; neither stub records `/api/chunk-trickle`. Mutation m34 (`sent=True` before the connect): caught |
+| N2 (low): the one-module `rm -sf <m>-a <m>-b` then `up -d --build` turned HA off for all three modules, leaving the other pairs as orphans holding their locks (their single copies exit 75 after 180 s and stay down) | the one-module variant is dropped from the guide's "Turn HA off" and the override's header: HA off is all modules or none with this layout | docs only |
+| N3 (low): "never cut while a trickle cannot hold the slots" overstated the rate's effect | the guide (relay paragraph) and decision 15 state the residual: a sender at or just above the minimum rate holds a slot up to the gateway's 300 s module-route timeout, so 64 such senders hold every slot and every other caller gets 503 `MODULE_FRONT_BUSY` | docs only |
+| N4 (nit): the header and §2 named merge `b35f464` (no such commit) | `2a79fc5`; §2 adds the `ec7ba03` row, names `d06b764` in the former "(this)" row and the round-3 commits | docs only |
+| N5 (nit): the AI CAM anchor in §7 | `modules/ai-cam/scripts/run_stack.py` | docs only |
+
+The round-2 rows of §10 (u5a-guard-front-1's "closed unfinished", u5a-deploy-docs-9's `rm -sf`) are kept as the record
+of round 2; this section supersedes them.
+
+**Mutations** (each on a copy, the front section run against it, as in §4):
+
+| Mutation | Change | Result |
+|---|---|---|
+| control | none | front section 87 / 0 |
+| m22 | a buffered read under a deadline instead of one receive | caught (4 failed: the 501 drain took 8.0 s) |
+| m23 | a refusal counted against `--max-connections` | caught (the third request was 503) |
+| m24 | the body-rate check removed | caught (5 failed: no 408, cut only at 30 s) |
+| m33 | `SO_LINGER` 0 dropped before the close | caught (the stub recorded a 5-byte body) |
+| m34 | `sent=True` before the connect | caught (the 408 said "reset") |
+
+**Checks** (round 3, on this session's own processes): `e2e_module_failover` whole **230 / 0** (227 + the three new
+checks; Auto-scoring 0 extras with 0 in doubt, FinExtract 0 extras with 1 in doubt); `e2e_module_single_writer`
+**44 / 0** (unchanged); `py_compile` of the front and the drill ok; `check_client_content.py` exit 0 before every
+push.
+
+§8 Q1–Q3 (cross-host lock, the FinExtractClient hint, non-root images) stay with the owner; no behaviour they touch
+was changed. **Nothing is left for the owner's approval** in round 3.
