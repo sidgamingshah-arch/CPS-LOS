@@ -21,6 +21,9 @@
      same stub: each scheduled decision sweep's run-now (esign-refresh-sweep, auto-decision-qa, mer-sweep,
      charge-filing-sweep, auto-decision-drift) rides decision-service-long by its exact path and must 200; the
      decision sweep status read and a run-now of an unregistered name stay on the default route and must 504 at ~2 s.
+     So do the doors a person presses for such a pass (the MER sweep and reminders, the covenant run and alerts, the
+     lifecycle outbox sweep) and the two re-sends (a commodity order's, an e-sign request's), each by its exact path,
+     and must 200; the reads beside them and a deeper path no door holds stay on the default route and must 504.
 
 Usage: python3 scripts/e2e_http_timeouts.py   (after mvn -DskipTests package). Standard library only.
 """
@@ -258,6 +261,29 @@ def gateway():
             st, secs = get(path, method)
             check(f"a sweep door that runs no decision pass ({method} {path}) stays on the default decision route "
                   f"(504 at ~2 s)", st == 504 and secs < 3.5, f"{st} in {secs:.2f} s")
+        # Batch 5: the doors a person presses for such a pass answer only when it is done too: the MER sweep and
+        # reminders and the covenant alerts (a notice per item or schedule, each new one reading its template and
+        # route), the covenant run (the deal's credit inputs, then a breach notice per covenant in breach) and the
+        # lifecycle outbox sweep (each due row posted once). The two re-sends are fixed chains that can pass 120 s
+        # (the commodity order's reads its RM of record, the envelope and the Sharia verdict before the broker; the
+        # e-sign request's reads and stores the signing copy and answer through the document store). Each rides
+        # decision-service-long by its exact path; its reads and a deeper path no door holds stay on the default route.
+        for path in ("/decision/api/mer/sweep", "/decision/api/mer/reminders/send?days=30",
+                     "/decision/api/covenants/tracking/E2E_REF/run-due",
+                     "/decision/api/covenants/tracking/alerts/send?days=30",
+                     "/decision/api/decisions/lifecycle/outbox/sweep",
+                     "/decision/api/commodity-murabaha/trades/1/resend", "/decision/api/esign/requests/E2E_REF/resend"):
+            st, secs = get(path, "POST")
+            check(f"a decision door that runs a pass or a re-send (POST {path.split('?')[0]}) outlasts the global "
+                  f"bound on decision-service-long", st == 200 and 3.5 < secs < 10, f"{st} in {secs:.2f} s")
+        for path in ("/decision/api/mer", "/decision/api/mer/upcoming", "/decision/api/mer/reminders/x",
+                     "/decision/api/covenants/tracking/upcoming", "/decision/api/covenants/tracking/E2E_REF/x",
+                     "/decision/api/decisions/lifecycle/outbox", "/decision/api/commodity-murabaha/trades/1",
+                     "/decision/api/commodity-murabaha/trades/1/x", "/decision/api/esign/requests/E2E_REF",
+                     "/decision/api/esign/requests/E2E_REF/x"):
+            st, secs = get(path)
+            check(f"a decision read beside those doors, or a deeper path no door holds (GET {path}), stays on the "
+                  f"default decision route (504 at ~2 s)", st == 504 and secs < 3.5, f"{st} in {secs:.2f} s")
     finally:
         proc.terminate()
         proc.wait(timeout=30)

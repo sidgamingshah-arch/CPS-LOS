@@ -119,14 +119,29 @@ spring:
             # on a 10 s-TTL miss, and a task create per renewal in its window), the charge filing (the registry at
             # 3 s + 15 s, then up to 20 posts at 3 s + up to 30 s, then a task create per owed due date) and the drift
             # alerts (the pack at 3 s + 8 s per pack and scheme line). Each e-sign provider call and filing claim also
-            # reads the egress master (35 s) unless its host is on the boot list. None has a pass budget, and each can
-            # pass even 900 s: the e-sign, QA, MER and drift lists are uncapped, and twenty filings at the ceiling are
-            # at least about 678 s before their egress reads and task creates. A new scheduled decision sweep is listed
-            # here only once its own chain is counted.
+            # reads the egress master (35 s) unless its host is on the boot list. So do the doors a person presses for
+            # such a pass, by their exact paths: the MER sweep and reminders (/api/mer/sweep: a notice per item newly
+            # overdue and per item newly escalated; /api/mer/reminders/send: a notice per active item due in the
+            # window), the covenant run (/api/covenants/tracking/*/run-due: the deal's credit inputs at 35 s, then a
+            # breach notice per covenant tested in breach) and alerts (/api/covenants/tracking/alerts/send: a notice
+            # per schedule due in the window, book-wide), each new notice read as the MER sweep's are and a repeat
+            # answered without a read; and the lifecycle outbox sweep (/api/decisions/lifecycle/outbox/sweep: up to
+            # 10 minutes waiting for a running pass, then each due row posted once, to origination at 3 s + 10 s or to
+            # workflow at 3 s + 20 s, a receiver that does not answer at all skipped for the rest of the pass, so ten
+            # origination rows answering at their bound take about 130 s). The two re-sends ride it as well, each a
+            # fixed chain that can pass 120 s: the commodity order's (/api/commodity-murabaha/trades/*/resend: the RM
+            # of record, the envelope, the Sharia verdict's six strict reads, the broker registry and the egress
+            # master, 35 s each, then the broker at 3 s + 10 s: about 400 s before its answer is stored) and the e-sign
+            # request's (/api/esign/requests/*/resend: the policy and the provider at 3 s + 8 s each, the egress master
+            # and the post at 3 s + 10 s, about 70 s; with the S3 store it also reads the signing copy and stores the
+            # answer at 5 s + 60 s each, about 200 s). No pass has a budget, and each can outlast even 900 s: the
+            # e-sign, QA, MER, covenant, outbox and drift lists are uncapped, and twenty filings at the ceiling are at
+            # least about 678 s before their egress reads and task creates. A new scheduled decision sweep, or a door
+            # that runs a pass, is listed here only once its own chain is counted.
             - id: decision-service-long
               uri: ${DECISION_SERVICE_URL:http://localhost:8085}
               predicates:
-                - Path=/decision/api/decision-memory/**,/decision/api/company-intel/**,/decision/api/opportunities/**,/decision/api/aicam/**,/decision/api/policy-library/**,/decision/api/deal-documents/**,/decision/api/commentary/**,/decision/api/cpt/**,/decision/api/case/**,/decision/api/ai/telemetry,/decision/api/ai/telemetry/**,/decision/api/covenants/intel/**,/decision/api/docs/**,/decision/api/decisions/groups/**,/decision/api/decisions/*/credit-proposal/generate,/decision/api/decisions/*/sanction-letter,/decision/api/annexures/**,/decision/api/icr/**,/decision/api/rationale/**,/decision/api/cad/cases/*/items/*/verify-doc,/decision/api/auto-decision/preview,/decision/api/sweeps/esign-refresh-sweep/run-now,/decision/api/sweeps/auto-decision-qa/run-now,/decision/api/sweeps/mer-sweep/run-now,/decision/api/sweeps/charge-filing-sweep/run-now,/decision/api/sweeps/auto-decision-drift/run-now
+                - Path=/decision/api/decision-memory/**,/decision/api/company-intel/**,/decision/api/opportunities/**,/decision/api/aicam/**,/decision/api/policy-library/**,/decision/api/deal-documents/**,/decision/api/commentary/**,/decision/api/cpt/**,/decision/api/case/**,/decision/api/ai/telemetry,/decision/api/ai/telemetry/**,/decision/api/covenants/intel/**,/decision/api/docs/**,/decision/api/decisions/groups/**,/decision/api/decisions/*/credit-proposal/generate,/decision/api/decisions/*/sanction-letter,/decision/api/annexures/**,/decision/api/icr/**,/decision/api/rationale/**,/decision/api/cad/cases/*/items/*/verify-doc,/decision/api/auto-decision/preview,/decision/api/sweeps/esign-refresh-sweep/run-now,/decision/api/sweeps/auto-decision-qa/run-now,/decision/api/sweeps/mer-sweep/run-now,/decision/api/sweeps/charge-filing-sweep/run-now,/decision/api/sweeps/auto-decision-drift/run-now,/decision/api/mer/sweep,/decision/api/mer/reminders/send,/decision/api/covenants/tracking/*/run-due,/decision/api/covenants/tracking/alerts/send,/decision/api/decisions/lifecycle/outbox/sweep,/decision/api/commodity-murabaha/trades/*/resend,/decision/api/esign/requests/*/resend
               filters:
                 - StripPrefix=1
               metadata:
